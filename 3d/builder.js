@@ -37,7 +37,7 @@ export class Builder {
     s.environment = env;
     s.add(new THREE.HemisphereLight(0xdfe8ff, 0x20242c, 0.6));
     const key = new THREE.DirectionalLight(0xffffff, 1.8); key.position.set(8, 14, 10); key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024); Object.assign(key.shadow.camera, { left: -15, right: 15, top: 34, bottom: -2, near: 1, far: 70 });
+    key.shadow.mapSize.set(1024, 1024); Object.assign(key.shadow.camera, { left: -15, right: 15, top: 34, bottom: -2, near: 1, far: 70 }); key.shadow.radius = 69 / 30;
     s.add(key);
     const rim = new THREE.DirectionalLight(0x9ab8ff, 1.2); rim.position.set(-10, 6, -8); s.add(rim);
     const floor = new THREE.Mesh(new THREE.CircleGeometry(14, 64), new THREE.MeshStandardMaterial({ color: 0x3a3f48, roughness: 0.7, metalness: 0.2 }));

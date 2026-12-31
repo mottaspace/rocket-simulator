@@ -2,6 +2,7 @@
 import * as THREE from './vendor/three.module.min.js';
 import { PLANET, V } from './physics3d.js';
 import { PAD_ORIGIN } from './surfaces.js';
+import { toFx } from './shading.js';
 import { LaunchComplex, PAD_TERRAIN_R } from './launchpad.js';
 
 const DPR = window.devicePixelRatio || 1;
@@ -523,7 +524,7 @@ export class World {
     pg.setAttribute('aVel', new THREE.BufferAttribute(new Float32Array(N * 3), 3).setUsage(THREE.DynamicDrawUsage));
     this.particles = new THREE.Points(pg, new THREE.ShaderMaterial({ ...particleShader, uniforms: THREE.UniformsUtils.clone(particleShader.uniforms), transparent: true, depthWrite: false }));
     this.particles.frustumCulled = false; this.particles.renderOrder = 4.5;   // 지면·구름 다음, 불꽃 앞
-    this.scene.add(this.particles);
+    toFx(this.particles); this.scene.add(this.particles);
   }
 
   setWeather(w) { this.weather = w; this.buildClouds(); }
@@ -597,7 +598,7 @@ export class World {
     else if (cov > 0.6) { m.uniforms.uBase.value.setRGB(0.42, 0.45, 0.5); m.uniforms.uTop.value.setRGB(0.97, 0.97, 0.98); }
     this.clouds = new THREE.Mesh(geo, m);
     this.clouds.frustumCulled = false; this.clouds.renderOrder = 4;
-    this.padRoot.add(this.clouds);
+    toFx(this.clouds); this.padRoot.add(this.clouds);
     this.sortTimer = 0;
     // 비
     if (w.rain) {
@@ -605,7 +606,7 @@ export class World {
       const rg = new THREE.BufferGeometry(); rg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(R * 6), 3).setUsage(THREE.DynamicDrawUsage));
       this.rain = new THREE.LineSegments(rg, new THREE.LineBasicMaterial({ color: 0xaab4c4, transparent: true, opacity: 0.45, fog: false }));
       this.rain.frustumCulled = false; this.rainPts = new Float32Array(R * 3).map(() => (Math.random() - 0.5) * 80);
-      this.scene.add(this.rain);
+      toFx(this.rain); this.scene.add(this.rain);
     }
     if (this.cloudShell) this.cloudShell.material.uniforms.uCover.value = 0.35 + cov * 0.75;
   }

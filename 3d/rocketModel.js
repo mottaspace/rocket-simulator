@@ -1,5 +1,6 @@
 // 설계({stack, radial, livery})로 실사풍 3D 로켓 모델을 만든다. 원점 = 맨 아래, +y = 기수 방향
 import * as THREE from './vendor/three.module.min.js';
+import { toFx } from './shading.js';
 import { decalCanvas } from './flags.js';
 import { hullMaps, wearMap, noiseTexture, PANEL_M } from './surfaces.js';
 
@@ -620,7 +621,7 @@ export function makeFlame(kind) {
   const outer = new THREE.Mesh(flameGeo, m), inner = new THREE.Mesh(flameGeo, m);
   inner.scale.set(0.55, 0.7, 0.55);
   outer.renderOrder = inner.renderOrder = 5;   // 반투명한 지면·구름보다 나중에 그려야 덮이지 않음
-  g.add(outer, inner);
+  g.add(outer, inner); toFx(g);
   return g;
 }
 

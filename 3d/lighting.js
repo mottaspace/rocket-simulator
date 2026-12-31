@@ -2,6 +2,7 @@
 import * as THREE from './vendor/three.module.min.js';
 import { SUN } from './physics3d.js';
 import { SUN_DIR } from './world.js';
+import { toFx } from './shading.js';
 
 export const TIMES = {
   day:    { key: 'day',    name: '낮',   icon: '☀️', sun: [0.55, 0.62, 0.56],  exposure: 1.0,  rim: 0.12, lamp: 1.2, flood: 0,
@@ -151,7 +152,7 @@ export class LightRig {
     this.scene = scene; this.padRoot = padRoot; this.floods = []; this.halos = []; this.beams = []; this.haze = 0; this.tex = glowTexture(); this.t = 0;
     // 엔진 불빛: 항상 하나 켜 두고 밝기만 바꿈 (조명 개수가 바뀌면 셰이더를 다시 만들어 멈칫하기 때문)
     this.engine = new THREE.PointLight(0xffa050, 0, 260, 2); scene.add(this.engine);
-    this.glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false })); this.glow.visible = false; this.glow.renderOrder = 5; scene.add(this.glow);
+    this.glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false })); this.glow.visible = false; this.glow.renderOrder = 5; scene.add(this.glow); toFx(this.glow);
     this.power = 0;
   }
   setup(time, tierKey) {
@@ -166,18 +167,19 @@ export class LightRig {
     this.ice = new Sparks(ICE[tierKey] || 40, true); this.padRoot.add(this.ice.mesh);
     // 안개 낀 날에는 낮에도 조명탑을 켜므로 빛줄기는 시간대와 관계없이 만들어 둠
     FLOODS.forEach((p, i) => { const b = buildBeam(p, [p[0] * 0.05, 6, p[2] * 0.05], i % 2 ? 0xffe2b8 : 0xdfeaff, 7); b.visible = false; this.padRoot.add(b); this.beams.push(b); });
+    toFx(this.sparks.mesh, this.ice.mesh, ...this.beams);
     if (!time.flood) return;
     const use = tierKey === 'high' ? [0, 1, 2, 3] : [0, 2];       // 가벼운 등급은 마주 보는 2기만 실제로 비춤
     for (const i of use) {
       const l = new THREE.SpotLight(i % 2 ? 0xffe2b8 : 0xdfeaff, 0, 170, 0.55, 0.7, 2);
       l.position.set(...FLOODS[i]); l.target.position.set(0, 9, 0);
       l.userData.base = (tierKey === 'high' ? 5200 : 9000) * time.flood;
-      if (i === 0 && tierKey === 'high') { l.shadow.mapSize.set(2048, 2048); l.shadow.camera.near = 10; l.shadow.camera.far = 120; l.shadow.bias = -0.0006; l.shadow.radius = 4; l.userData.shadow = true; }
+      if (i === 0 && tierKey === 'high') { l.shadow.mapSize.set(2048, 2048); l.shadow.camera.near = 10; l.shadow.camera.far = 120; l.shadow.bias = -0.0006; l.shadow.radius = -1.2; l.userData.shadow = true; }
       this.padRoot.add(l, l.target); this.floods.push(l);
     }
     for (const p of FLOODS) {
       const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex, color: 0xfff0d2, transparent: true, opacity: 0.55 * time.flood, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
-      s.position.set(p[0] * 0.985, p[1], p[2] * 0.985); s.scale.set(11, 11, 1); this.padRoot.add(s); this.halos.push(s);
+      s.position.set(p[0] * 0.985, p[1], p[2] * 0.985); s.scale.set(11, 11, 1); toFx(s); this.padRoot.add(s); this.halos.push(s);
     }
   }
   // e: { dt, alt, map, power(0~1), color, pos(불빛 위치, 로켓 기준), ignited, padX, padZ, bloom }

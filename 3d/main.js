@@ -1,13 +1,13 @@
 // 3D 로켓 체험: 조립(격납고) → 비행 → 궤도·위성 배치 → 관제 지도
 import * as THREE from './vendor/three.module.min.js';
 import { EffectComposer } from './vendor/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from './vendor/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from './vendor/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from './vendor/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from './vendor/addons/environments/RoomEnvironment.js';
 import { PLANET, V, Rocket3D, Autopilot, horizon, satElements, satPosition, normalizeDesign, makeWeather, WEATHERS, launchCriteria, windSpeed, FLAMES, EXAMPLES3D, REAL_ROCKETS, LZ_LIST, SEA_DECK, RUNWAY } from './physics3d.js';
 import { World, TIERS, TIER_ORDER, SUN_DIR, softTexture, loadEarth, LAUNCH_SITE } from './world.js';
 import { buildRocket, buildCanopy, buildSatellite, makeFlame, flameMat, ionFlameMat, setFlameType, setLanding, buildISS, setGear, buildDragChute, RIM, FROST } from './rocketModel.js';
+import { ScenePass, depthTargets, installSoftShadows, FX_LAYER } from './shading.js';
 import { WET, PuddleMirror, PAD_ORIGIN } from './surfaces.js';
 import { ISS_INFO, ISS_EL, ISS_PERIOD, ISS_NORMAL, issState, launchWindow, issFromPad } from './iss.js';
 import { Rendezvous, RDV_LABEL, issPort, noseOf, canDock, holdDocked, undock } from './rendezvous.js';
@@ -34,6 +34,7 @@ let tierKey = qualityMode === 'auto' ? (isMobile ? 'medium' : 'high') : qualityM
 let tier = TIERS[tierKey];
 
 // ───────── 렌더러 ─────────
+installSoftShadows();   // 재질을 만들기 전에 그림자 셰이더를 바꿔 둠
 const canvas = $('world');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: tierKey !== 'low', logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -52,9 +53,9 @@ const camera = new THREE.PerspectiveCamera(55, 1, 0.5, 2e8);
 const hemi = new THREE.HemisphereLight(0xbcd4ff, 0x2a3320, 0.35);
 const sun = new THREE.DirectionalLight(0xfff4e6, 3.0);
 sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -30, right: 30, top: 30, bottom: -30, near: 1, far: 300 });
-sun.shadow.bias = -0.0004;
-scene.add(hemi, sun, sun.target);
+Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 1, far: 300 });
+sun.shadow.bias = -0.0003; sun.shadow.radius = 299 / 84;   // 뜻은 shading.js 참고
+scene.add(hemi, sun, sun.target); camera.layers.enable(FX_LAYER);
 // NASA 지구 사진을 먼저 불러옴 (실패하면 코드로 만든 행성으로 대신)
 const earth = await loadEarth(tierKey).catch(e => { console.warn('지구 사진을 불러오지 못했어요', e); return null; });
 let world = new World(scene, tier, renderer, earth);
@@ -67,6 +68,7 @@ const mirror = new PuddleMirror(); let frostT = 0, frostTanks = [];
 function applyTime() {
   const t = TIMES[timeKey];
   mirror.dispose(); setSunDirection(t); rig.setup(t, tierKey); world.complex.setTime(t); world.floodK = t.flood;
+  scene.traverse(o => { if (o.isLight) o.layers.enable(FX_LAYER); });   // 두 번에 나눠 그려도 조명 개수가 같아야 셰이더를 다시 만들지 않음
   if (guideLights) guideLights.visible = t.flood > 0;
 }
 
@@ -198,8 +200,8 @@ const PHASE_KO = { flip: '뒤집기', boost: '역추진 (발사장으로)', coas
 function clearImpacts() { impactViews.forEach(v => { if (v.sprite) { impactGroup.remove(v.sprite, v.ring); v.ring.geometry.dispose(); v.sprite.material.dispose(); } }); impactViews = []; }
 
 // ───────── 후처리 (블룸) ─────────
-const composer = new EffectComposer(renderer);
-const renderPass = new RenderPass(scene, camera);
+const composer = new EffectComposer(renderer); depthTargets(composer);
+const renderPass = new ScenePass(scene, camera);
 const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.5, 0.6, 2.2); // 아주 밝은 것(불꽃·태양)만 번지게
 // 아주 밝은 점이 네모나게 번지지 않도록 번짐에 들어가는 밝기에 한도를 둠
 bloom.materialHighPassFilter.fragmentShader = bloom.materialHighPassFilter.fragmentShader.replace('vec4 texel = texture2D( tDiffuse, vUv );', 'vec4 texel = min( texture2D( tDiffuse, vUv ), vec4( 7.0 ) );');
@@ -998,7 +1000,7 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 function render(sc, cm) {
-  if (tier.bloom) { renderPass.scene = sc; renderPass.camera = cm; composer.render(); }
+  if (tier.bloom) { renderPass.scene = sc; renderPass.camera = cm; renderPass.ao = !(mode === 'flight' && map); composer.render(); }
   else renderer.render(sc, cm);
 }
 
@@ -1101,7 +1103,7 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   const sunEl = Math.asin(Math.max(-1, Math.min(1, sunUp))) + Math.acos(PLANET.R / (PLANET.R + Math.max(0, alt)));
   const lit = Math.max(0, Math.min(1, (Math.sin(sunEl) + 0.1) / 0.3)), moon = lit < 0.02;
   if (moon) { sun.intensity = 0.22; sun.color.set(0xa9c4ff); }                      // 지구 그림자 안: 희미한 푸른 빛
-  else { sun.intensity = lit * (3.0 + 0.6 * space); sun.color.setRGB(1, 0.90, 0.79).lerp(DUSK_SUN, (1 - Math.min(1, Math.max(0, sunUp / 0.35))) * (1 - space)); }
+  else { sun.intensity = lit * (3.7 + 0.2 * space); sun.color.setRGB(1, 0.90, 0.79).lerp(DUSK_SUN, (1 - Math.min(1, Math.max(0, sunUp / 0.35))) * (1 - space)); }
   hemi.intensity = 0.35 * Math.exp(-alt / 15000) * Math.max(0.1, sunUp + 0.2) + (space >= 1 ? 0.25 * (1 - lit) : 0);
   const dark = map ? 0 : 1 - lit;
   scene.environment = sceneEnv(lit, space);
@@ -1139,5 +1141,5 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
 
 resize();
 setMode('build');
-window.__sim = { get rk() { return rk; }, uniNow, advance(dt) { for (let t = 0; t < dt && rk.state === 'flying'; t += 0.1) { if (glide) glide.update(0.1); if (rdv && !docked) rdv.update(uniNow()); rk.update(0.1); simClock += 100; if (docked) holdDocked(rk, uniNow()); else if (canDock(rk, uniNow()).ok) { onDocked(); break; } } }, get rdv() { return rdv; }, get glide() { return glide; }, get docked() { return docked; }, get tier() { return tierKey; }, get world() { return world; }, get mode() { return mode; }, builder, scene, renderer, camera, perf, applyTier, startBench, setSas, startFlight, setMode, get sats() { return sats; } }; // 테스트용
+window.__sim = { renderPass, sun, cam, get rk() { return rk; }, uniNow, advance(dt) { for (let t = 0; t < dt && rk.state === 'flying'; t += 0.1) { if (glide) glide.update(0.1); if (rdv && !docked) rdv.update(uniNow()); rk.update(0.1); simClock += 100; if (docked) holdDocked(rk, uniNow()); else if (canDock(rk, uniNow()).ok) { onDocked(); break; } } }, get rdv() { return rdv; }, get glide() { return glide; }, get docked() { return docked; }, get tier() { return tierKey; }, get world() { return world; }, get mode() { return mode; }, builder, scene, renderer, camera, perf, applyTier, startBench, setSas, startFlight, setMode, get sats() { return sats; } }; // 테스트용
 requestAnimationFrame(frame);

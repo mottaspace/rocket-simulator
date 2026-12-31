@@ -66,7 +66,7 @@ const WET_LIGHT = `
 // 앞마당 물웅덩이에 비친 모습: 바닥 아래에 뒤집힌 카메라를 두고 절반 크기로 한 번 더 그림 (높음 등급 전용)
 export class PuddleMirror {
   constructor() {
-    this.cam = new THREE.PerspectiveCamera(); this.rt = null;
+    this.cam = new THREE.PerspectiveCamera(); this.cam.layers.enable(1); this.rt = null;
     this.bias = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
     this.fwd = new THREE.Vector3(); this.up = new THREE.Vector3(); this.size = new THREE.Vector2();
   }
