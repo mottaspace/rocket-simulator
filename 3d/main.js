@@ -527,7 +527,7 @@ function bindQuality() {
 function showMenu() {
   if (mode === 'build') {
     sheet('<h2>메뉴</h2>' + qualityHtml() + '<p class="muted">부품 누르기: 쌓기 · 로켓의 부품 누르기: 선택(▲▼ 이동, 🗑 삭제) · 측면 부스터: 탱크를 선택하고 누르면 옆에 붙어요(대칭 2·3·4).</p>',
-      [{ label: '성능 측정 (40초)', fn: startBench }, { label: '2D 버전', fn: () => { location.href = '../index.html'; } }, { label: '닫기', primary: true }]);
+      [{ label: '성능 측정 (40초)', fn: startBench }, { label: '2D 버전', fn: () => { location.href = '../index.html'; } }, { label: '모따 홈페이지', fn: () => { location.href = 'https://spacemotta.com/shopinfo/rocket.html'; } }, { label: '닫기', primary: true }]);
   } else {
     sheet('<h2>비행 메뉴</h2><p class="muted">로켓: ' + esc(designName) + '</p>' + qualityHtml() +
       '<p class="muted">조이스틱(WASD): 기울이기 · 화면 끌기: 시점 · 두 손가락/휠: 확대 · Space: 단 분리 · T: 자동 비행 · M: 지도</p>',
