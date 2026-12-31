@@ -111,7 +111,7 @@ function addImpactView(imp) {
     const L = imp.lander, info = impactInfo({ pos: imp.pos }), v = { imp, info: { ...info, where: L.mode === 'rtls' ? '착륙장' : '바다', text: L.mode === 'rtls' ? '발사장 옆 착륙장' : '해상 착륙선 (' + info.text + ')' } };
     if (L.mode === 'ship') addBarge(imp.pos);
     impactViews.push(v);
-    setTimeout(() => toast('🛬 ' + imp.name + '이(가) 돌아가요 → ' + v.info.text + '\n🛬 버튼을 누르면 따라가 볼 수 있어요.', false, 4200), 1600);
+    setTimeout(() => toast('🛬 ' + imp.name + '이(가) 돌아가요 → ' + v.info.text + '\n🛬 버튼을 누르면 따라가 볼 수 있어요.', false, 4200), rk.seq ? 7000 : 1600);
     $('followBtn').hidden = false;
     return;
   }
@@ -129,7 +129,7 @@ function addImpactView(imp) {
   }
   impactViews.push(v);
   const when = imp.orbit ? '' : ' · ' + (imp.t >= 60 ? Math.floor(imp.t / 60) + '분 ' : '') + Math.round(imp.t % 60) + '초 뒤';
-  setTimeout(() => toast('📍 ' + imp.name + ' 낙하 예상: ' + info.text + when + (imp.orbit ? '\n분리된 단이 궤도 속도라 떨어지지 않고 계속 돌아요.' : '\n관제 지도에 빨간 ✕로 표시했어요.'), false, 4200), 1600);
+  setTimeout(() => toast('📍 ' + imp.name + ' 낙하 예상: ' + info.text + when + (imp.orbit ? '\n분리된 단이 궤도 속도라 떨어지지 않고 계속 돌아요.' : '\n관제 지도에 빨간 ✕로 표시했어요.'), false, 4200), rk.seq ? 7000 : 1600);
 }
 // ───────── 부스터 착륙장(LZ)·해상 착륙선 ─────────
 const landingGroup = new THREE.Group();
@@ -275,7 +275,26 @@ function rebuildModel() {
   rocketGroup.add(rocketModel.group);
   canopy.position.y = rocketModel.height;
   for (const nz of rocketModel.nozzles) { const f = makeFlame(nz[4]); f.position.set(nz[0], nz[1], nz[2]); f.userData.size = nz[3]; f.userData.kind = nz[4]; rocketGroup.add(f); flames.push(f); }
-  modelVersion = rk.version;
+  modelVersion = rk.version; hotFlames = false;
+}
+// 핫 스테이징: 아직 붙어 있는 윗단 엔진에도 불꽃을 켬
+let hotFlames = false;
+function addHotFlames() {
+  hotFlames = true;
+  const all = rk.parts, n = all.stack.length - rk.segs[0].ids.length, up = buildRocket({ ...all, stack: all.stack.slice(0, n), radial: [] }, 'low'), y = rocketModel.height - up.height;
+  for (const nz of up.nozzles) if (nz[4] === 'core') { const f = makeFlame('core'); f.position.set(nz[0], nz[1] + y, nz[2]); f.userData.size = nz[3]; f.userData.kind = 'hot'; rocketGroup.add(f); flames.push(f); }
+  up.group.traverse(o => o.geometry && o.geometry.dispose());
+}
+// 두 쪽으로 갈라진 페어링: 모델에서 한쪽 반의 삼각형만 남김
+function halveModel(root, side) {
+  root.updateMatrixWorld(true); const v = new THREE.Vector3();
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone(), p = g.attributes.position, keep = [];
+    for (let i = 0; i < p.count; i += 3) { let z = 0; for (let k = 0; k < 3; k++) z += v.fromBufferAttribute(p, i + k).applyMatrix4(o.matrixWorld).z; if (z * side > 0) keep.push(i, i + 1, i + 2); }
+    g.clearGroups(); g.setIndex(keep); o.geometry = g;
+    const m = (Array.isArray(o.material) ? o.material[0] : o.material).clone(); m.side = THREE.DoubleSide; o.material = m;
+  });
 }
 
 // 로켓 크기를 재서 발사탑·이렉터·지상고정장치를 맞춤
@@ -431,22 +450,29 @@ let countdown = null, ignT = -1, wasIgnited = false;
 const COUNT_FROM = 10, KO_NUM = ['영', '일', '이', '삼', '사', '오', '육', '칠', '팔', '구', '십'];
 function doStage() {
   sound.unlock();
+  if (rk.nextAction === 'launch' && rk.lifted) { rk.stage(); return; }   // 풍선에서 떨어진 로켓은 바로 점화
   if (rk.nextAction === 'launch') { if (!countdown) startCountdown(); return; }
   rk.stage();
 }
-function startCountdown() { countdown = { left: COUNT_FROM + 0.999, shown: COUNT_FROM + 1 }; }
+// 실제 순서: 이렉터 철수 → 카운트다운 → 이륙 몇 초 전 점화 → 추력 확인 → 0초에 고정장치 해제·이륙
+function startCountdown() {
+  countdown = { left: COUNT_FROM + 0.999, shown: COUNT_FROM + 1, wait: world.complex.st.erect < 1, lead: rk.ignitionLead };
+  if (countdown.wait) { world.complex.st.hurry = true; toast('이렉터가 다 누우면 카운트다운을 시작해요.', false, 3000); }
+}
 function tickCountdown(dt) {
   if (!countdown) return;
+  if (countdown.wait) { if (world.complex.st.erect < 1) return; countdown.wait = false; }
   countdown.left -= dt;
+  if (countdown.lead && !rk.ignited && countdown.left - 1 <= countdown.lead) { if (autopilot) rk.throttle = 1; rk.beginIgnition(); }
   const n = Math.floor(countdown.left);
   if (n < countdown.shown) {
     countdown.shown = n;
     if (n > 0) {
       if (n === COUNT_FROM) toast('발사 ' + n + '초 전! 카운트다운 시작', false, 1500);
-      else if (n <= 5) toast(String(n), false, 900);
+      else if (n <= 5 && !rk.ignited) toast(String(n), false, 900);
       if (!sound.say(KO_NUM[n])) sound.beep(false);
     }
-    else { if (!sound.say('발사!', { rate: 1.1, pitch: 1.05 })) sound.beep(true); countdown = null; if (rk.nextAction === 'launch') { if (autopilot) rk.throttle = 1; rk.stage(); } }
+    else { if (!sound.say('발사!', { rate: 1.1, pitch: 1.05 })) sound.beep(true); countdown = null; if (rk.hold) rk.release(); else if (rk.nextAction === 'launch') { if (autopilot) rk.throttle = 1; rk.stage(); } }
   }
 }
 function fmtClock(sec) {
@@ -724,13 +750,14 @@ function updateHud(ob, warp) {
   const act = rk.nextAction, btn = $('stageBtn');
   btn.disabled = act === 'none';
   btn.classList.toggle('chute', act === 'chute' || act === 'deploy');
-  btn.textContent = ACT_LABEL[act] || (rk.chute === 'armed' ? '대기중' : '—');
+  btn.textContent = rk.hold ? '점화 중' : ACT_LABEL[act] || (rk.chute === 'armed' ? '대기중' : '—');
   $('stageInfo').textContent = act === 'boosters' ? '측면 부스터 연료 ' + Math.round(rk.stageFuelFrac * 100) + '%'
     : act === 'deploy' ? (ob && ob.pe > PLANET.atm ? '궤도 진입! 위성을 분리하세요' : '근지점을 45 km 위로 올린 뒤 분리하세요')
     : act === 'stage' ? '남은 단 ' + rk.segs.length + ' · 추력 ' + fmtN(rk.thrustNow / 1000) + ' kN'
     : rk.chute === 'armed' ? '낙하산: 250 m/s 이하·고도 20 km 아래에서 펴져요'
     : rk.balloon === 'rising' ? '풍선 상승 중 · 18 km에서 자동 분리 (바람 ' + fmtN(rk.windSpeed) + ' m/s)'
     : rk.isSatellite ? '인공위성 공전 중' + (ob && !ob.escape && ob.a > 0 ? ' · 한 바퀴 ' + fmtN(2 * Math.PI * Math.sqrt(ob.a ** 3 / PLANET.mu) / 60, 1) + '분 · 초록 선이 위성의 길' : '') + (rk.sailOpen ? ' · 태양 돛 펼침' : '')
+    : rk.hold ? '지상고정장치가 붙잡는 중 · 추력 ' + fmtN(rk.thrustNow / 1000) + ' kN'
     : rk.ignited ? (rk.q > 3000 ? '동압 ' + fmtN(rk.q / 1000) + ' kPa' + (rk.q > 60000 ? ' ⚠' : '') + ' · ' : '') + (rk.alt < 30000 ? '바람 ' + fmtN(rk.windSpeed) + ' m/s · ' : '') + fmtN(rk.acc, 1) + ' G' + (rk.science.points ? ' · 🔬' + rk.science.points : '')
     : '날씨 ' + weather.icon + ' ' + weather.name + ' · 바람 ' + fmtN(weather.wind0) + ' m/s · ' + windowText(true);
   if (follow && follow.iss) $('stageInfo').textContent = '🛰 국제우주정거장 · 고도 ' + fmtDist(ISS_INFO.alt) + ' · ' + fmtN(V.len(follow.vel)) + ' m/s · 한 바퀴 ' + fmtN(ISS_PERIOD / 60, 1) + '분 · 내 로켓까지 ' + fmtDist(V.len(V.sub(follow.pos, rk.pos)));
@@ -743,10 +770,10 @@ function updateHud(ob, warp) {
 function flushEvents() {
   while (lastEvent < rk.events.length) {
     const e = rk.events[lastEvent++];
-    if (e.kind !== 'info' || /분리|점화|낙하산|부스터|페어링|풍선|사출/.test(e.text)) toast(e.text + (e.fact && e.kind !== 'bad' ? '\n' + e.fact : ''), e.kind === 'bad', e.fact ? 5200 : 0);
+    if (e.kind !== 'info' || /분리|점화|추력|정지|연소 종료|낙하산|부스터|페어링|풍선|사출/.test(e.text)) toast(e.text + (e.fact && e.kind !== 'bad' ? '\n' + e.fact : ''), e.kind === 'bad', e.fact ? 5200 : 0);
     if (e.boomAt) { const up = horizon(e.boomAt).up; for (let i = 0; i < 10; i++) world.emit(e.boomAt, [0, 0, 0], V.norm([Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5]), up, 100, 6); if (follow) sound.boom(1.4, 1); }
     if (e.boom) sound.boom(1.5, Math.exp(-Math.max(0, rk.alt) / 9000));
-    else if (/분리|부스터|페어링/.test(e.text)) sound.boom(0.4, Math.exp(-Math.max(0, rk.alt) / 9000));
+    else if (/분리|부스터 점화|페어링/.test(e.text) && !/준비|분리하세요/.test(e.text)) sound.boom(0.4, Math.exp(-Math.max(0, rk.alt) / 9000));
     if (e.boom) for (let i = 0; i < 8; i++) world.emit(rk.pos, rk.vel, V.norm([Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5]), horizon(rk.pos).up, 100, 6);
   }
   while (impactViews.length < rk.impacts.length) addImpactView(rk.impacts[impactViews.length]);
@@ -1014,7 +1041,7 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
     const kx = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0), ky = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
     rk.tiltDir = V.add(V.mul(axes.R, joy[0] || kx), V.mul(axes.F, joy[1] || ky));
     tickCountdown(dtReal);
-    if (autopilot && rk.nextAction === 'launch') { if (!countdown) startCountdown(); }
+    if (autopilot && rk.nextAction === 'launch' && !rk.lifted) { if (!countdown) startCountdown(); }
     else if (autopilot) {
       autopilot.update();
       // ISS 목표로 자동 비행하면 궤도에 오른 뒤 그대로 랑데부 도우미로 이어짐
@@ -1032,6 +1059,7 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   if (!paused && simClock != null) simClock += dtReal * warp * 1000;
   void dtMs;
   if (rk.version !== modelVersion || rk.sailOpen !== modelSail || rk.balloon !== modelBalloon) rebuildModel();
+  if (rk.hot && !hotFlames) addHotFlames();
   const alt = rk.alt;
   // 로켓이 번개를 맞음
   if (rk.strikeAt !== lastStrike && rk.strikeAt >= 0) { lastStrike = rk.strikeAt; world.bolt([0, 0, 0], horizon(rk.pos).up); }
@@ -1056,11 +1084,11 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
     world.steam([[[Math.cos(a) * t.r, t.y1 - 0.2, Math.sin(a) * t.r], [Math.cos(a) * 0.8 + Math.cos(weather.dir) * wv, -1.2 - Math.random(), Math.sin(a) * 0.8 + Math.sin(weather.dir) * wv], 2 + Math.random() * 1.5, 0.22]]);
   }
   // 점화 순간 '쿵', 비행 시간 표시, 엔진 소리
-  if (rk.ignited && !wasIgnited) { ignT = rk.t; sound.boom(1.1, 1); }
+  if (rk.ignited && !wasIgnited) { ignT = rk.t; sound.boom(1.1, 1); }   // 붙잡힌 동안은 rk.t가 흐르지 않아 T+0은 이륙 순간
   wasIgnited = rk.ignited;
   const tEl = $('hTime');
   tEl.parentElement.classList.toggle('count', !!countdown);
-  tEl.textContent = countdown ? 'T−' + Math.max(1, Math.floor(countdown.left)) : rk.ignited ? 'T+ ' + fmtClock(rk.t - ignT) : '대기';
+  tEl.textContent = countdown ? 'T−' + (countdown.wait ? COUNT_FROM : Math.max(1, Math.floor(countdown.left))) : rk.ignited ? 'T+ ' + fmtClock(rk.t - ignT) : '대기';
   const ionOnly = rk.coreThrust > 0 && rk.active && rk.active.ids.some(id => PARTS[id].ion);
   if (follow) sound.update({ thrust: follow.lander ? follow.lander.burn : 0, dens: Math.exp(-Math.max(0, followAlt) / 9000), dist: cam.dist, q: 0, ion: false, paused });
   else sound.update({ thrust: rk.thrustNow > 0 ? Math.min(1, 0.35 + 0.65 * rk.throttle + (rk.thrustNow - rk.coreThrust > 0 ? 0.3 : 0)) : 0, dens: Math.exp(-Math.max(0, alt) / 9000), dist: map ? 600 : cam.dist, q: rk.q, ion: ionOnly, paused });
@@ -1073,16 +1101,16 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   const boosterOn = rk.thrustNow - rk.coreThrust > 0, coreOn = rk.coreThrust > 0, nCore = Math.max(1, flames.filter(f => f.userData.kind === 'core').length);
   const ionOn = coreOn && rk.active && rk.active.ids.some(id => PARTS[id].ion);
   for (const f of flames) {
-    const k = f.userData.kind, on = k === 'booster' ? boosterOn : k === 'ion' ? ionOn : coreOn && !ionOn;
+    const k = f.userData.kind, on = k === 'hot' ? !!rk.hot : k === 'booster' ? boosterOn : k === 'ion' ? ionOn : coreOn && !ionOn;
     f.visible = on;
-    if (on) { const s = f.userData.size, L = (k === 'booster' ? 7 : k === 'ion' ? 5 : 6 + rk.coreThrust / nCore / 30000) * s * (1 + vac * 0.8), w = s * (1 + vac * 1.8); f.scale.set(w, L, w); }
+    if (on) { const s = f.userData.size, L = (k === 'hot' ? 3 : k === 'booster' ? 7 : k === 'ion' ? 5 : 6 + rk.coreThrust / nCore / 30000) * s * (1 + vac * 0.8), w = s * (1 + vac * 1.8); f.scale.set(w, L, w); }
   }
   canopy.visible = rk.chute === 'open';
   const alive = new Set(rk.debris);
   for (const [d, m] of debrisModels) if (!alive.has(d)) { scene.remove(m.group); debrisModels.delete(d); }
   for (const d of rk.debris) {
     if (!debrisModels.has(d)) {
-      const m = buildRocket(d.design, tierKey); scene.add(m.group); debrisModels.set(d, m);
+      const m = buildRocket(d.design, tierKey); if (d.half) halveModel(m.group, d.half); scene.add(m.group); debrisModels.set(d, m);
       if (d.lander) m.flames = m.nozzles.slice(0, 12).map(nz => { const f = makeFlame('core'); f.position.set(nz[0], nz[1], nz[2]); f.userData.size = nz[3]; m.group.add(f); return f; });
     }
     const m = debrisModels.get(d); m.group.position.copy(v3(V.sub(d.pos, rk.pos))); orient(m.group, d.fwd, d.pos);

@@ -77,6 +77,94 @@
       });
     }
   }
+  // ── 실제 로켓 전용 부품 ──
+  // 성능(무게·연료·힘)은 원래 부품을 합친 값 그대로, 크기와 모양(skin)만 실물 비율. w = 보이는 굵기, dw = 공기저항 계산용 굵기
+  const ringPos = (n, r, off) => Array.from({ length: n }, (_, i) => { const a = (off || 0) + i / n * Math.PI * 2; return [Math.cos(a) * r, Math.sin(a) * r]; });
+  const Q = Math.PI / 4;
+  function real(id, src, name, over) {
+    const list = [].concat(src), p = Object.assign({}, PARTS[list[0]], { name, short: name, hidden: true, skin: id });
+    p.mass = list.reduce((a, k) => a + PARTS[k].mass, 0);
+    if (p.fuel) p.fuel = list.reduce((a, k) => a + (PARTS[k].fuel || 0), 0);
+    p.dw = Math.max(...list.map(k => PARTS[k].w || 1));
+    delete p.base; delete p.widthCode; delete p.wt; delete p.w;
+    PARTS[id] = Object.assign(p, over);
+  }
+  // 누리호 (실물 1 m = 0.6)
+  real('nuFair', 'fairing', '누리호 페어링', { h: 2.0, fr: 0.78 });
+  real('nuD4', 'dec', '위성 분리 장치', { h: 0.2 });
+  real('nuS3', 'tankM', '누리호 3단 탱크', { h: 1.84, w: 1.248 });
+  real('nuE3', 'engV', '누리호 3단 7톤급 엔진', { h: 1.53, desc: '우리 기술로 만든 7톤급 액체엔진이에요. 액체산소와 케로신을 써서 우주에서 위성을 궤도에 올려요.' });
+  real('nuD3', 'dec', '누리호 2·3단 연결부', { wt: 1.248, h: 0.3, shell: 1.53 });
+  real('nuS2', 'tankL@13', '누리호 2단 탱크', { h: 5.04, w: 1.248 });
+  real('nuE2', 'engL', '누리호 2단 75톤급 엔진', { h: 3.02, bell: 1.7, skirt: 0.898, desc: '1단과 같은 75톤급 엔진 1기예요. 공기가 옅은 곳에서 쓰도록 노즐이 더 커요.' });
+  real('nuD2', 'dec', '누리호 1·2단 연결부', { wt: 1.437, h: 0.43, shell: 1.7, desc: '지름 3.5 m인 1단에서 2.6 m인 2단으로 좁아지며, 안에 2단 엔진이 들어 있어요.' });
+  real('nuS1', ['tankXL@13', 'tankL@13'], '누리호 1단 탱크', { h: 9.36, w: 1.68 });
+  real('nuE1', 'engLx4', '누리호 1단 75톤급 엔진 ×4', { h: 2.4, noz: ringPos(4, 0.63, Math.PI / 2 - 0.35), nozS: 0.7, desc: '75톤급 엔진 4기를 묶어 300톤의 힘을 한 몸처럼 내요(클러스터링).' });
+  real('gimbal', 'fin', '엔진 방향 조종(짐벌)', { skin: 'none', desc: '날개 대신 엔진 노즐의 방향을 살짝 틀어 자세를 잡아요.' });
+  // 소유즈 (1 m = 0.56)
+  real('soLes', 'les', '소유즈 탈출 타워·덮개', { kind: 'fairing', look: 'les', h: 3.6, fr: 0.84 });
+  real('soD3', 'decTruss', '소유즈 우주선 분리 장치', { wt: 1, h: 0.2 });
+  real('soS3', 'tankM', '소유즈 3단 탱크', { h: 2.8, w: 1.19 });
+  real('soE3', 'engL', '소유즈 3단 엔진 (노즐 4개)', { h: 0.9, noz: ringPos(4, 0.36, Q), nozS: 0.6 });
+  real('soD2', 'decTruss', '소유즈 격자 연결부', { wt: 1.19, h: 0.6, desc: '뼈대만 있어서, 2단이 꺼지기 전에 3단을 먼저 켜도 불꽃이 빠져나가요.' });
+  real('soS2', ['tankXL', 'tankL'], '소유즈 가운데 단', { h: 13.9, w: 0.92, wt: 1.19 });
+  real('soE2', 'engSx4', '소유즈 가운데 단 엔진', { h: 1.0, noz: ringPos(4, 0.29, Q), nozS: 0.6 });
+  real('soB', 'boosterCone', '소유즈 부스터', { h: 11, r: 0.75, off: 1.95, tilt: -0.115, noz: ringPos(4, 0.36, Q), nozS: 0.6 });
+  // 새턴 5 (1 m = 0.3)
+  real('saLes', 'les', '아폴로 비상 탈출 타워', { kind: 'fairing', look: 'les', h: 2.4, fr: 0.6 });
+  real('saChute', 'chute', '아폴로 낙하산', { h: 0.15 });
+  real('saPod', 'pod', '아폴로 사령선', { h: 0.9 });
+  real('saShield', 'shield', '사령선 열 방패', { h: 0.1 });
+  real('saSM', 'tankS', '아폴로 기계선', { h: 1.8, w: 0.936 });
+  real('saEsm', 'engV', '기계선 엔진', { h: 1.1 });
+  real('saSLA', 'dec', '달 착륙선 덮개', { wt: 0.936, h: 1.4, shell: 1.1, desc: '이 원뿔 안에 달 착륙선이 실려 있었어요.' });
+  real('saS3', 'tankL@13', '새턴 5 3단(S-IVB)', { h: 4.0, w: 1.584 });
+  real('saE3', 'engV', '3단 J-2 엔진', { h: 1.4 });
+  real('saD2', 'dec', '2·3단 연결부', { wt: 1.584, h: 0.5, shell: 1.4 });
+  real('saS2', 'tankL@20', '새턴 5 2단(S-II)', { h: 5.7, w: 2.424 });
+  real('saE2', 'engLx5', '2단 J-2 엔진 ×5', { h: 1.4, noz: [[0, 0]].concat(ringPos(4, 0.85, Q)), nozS: 0.6 });
+  real('saD1', 'dec', '1·2단 연결부', { h: 0.4, shell: 1.4 });
+  real('saS1', 'tankXL@20', '새턴 5 1단(S-IC)', { h: 10.3, w: 2.424 });
+  real('saE1', 'engLx5', '1단 F-1 엔진 ×5', { h: 1.9, noz: [[0, 0]].concat(ringPos(4, 1.2, Q)), nozS: 1.0, desc: '지금까지 만든 단일 연소실 액체엔진 가운데 가장 힘센 엔진이에요.' });
+  real('saFin', 'fin', '새턴 5 날개·엔진 덮개', {});
+  // N1 (1 m = 0.28)
+  real('n1Les', 'les', 'N1 탈출 타워·달 우주선 덮개', { kind: 'fairing', look: 'les', h: 4.6, fr: 0.86 });
+  real('n1Tank', 'tankS', '달 궤도선 연료', { h: 3.4, w: 0.9, skin: undefined });
+  real('n1D4', 'decTruss', 'N1 우주선 분리 장치', { wt: 0.9, h: 0.25 });
+  real('n1S3', 'tankM@13-10', 'N1 3단(블록 V)', { h: 2.4, w: 1.7, wt: 1.36 });
+  real('n1E3', 'engVx4', 'N1 3단 엔진 ×4', { h: 0.75, skin: 'n1E', noz: ringPos(4, 0.7, Q), nozS: 0.5 });
+  real('n1D3', 'decTruss', 'N1 2·3단 격자 연결부', { wt: 1.7, h: 0.4, shell: 0.75, skin: 'n1Truss' });
+  real('n1S2', 'tankL@16-13', 'N1 2단(블록 B)', { h: 4.5, w: 2.31, wt: 1.78 });
+  real('n1E2', 'engVx7', 'N1 2단 엔진 ×8', { h: 0.85, skin: 'n1E', cluster: 8, noz: ringPos(8, 1.12, 0), nozS: 0.5 });
+  real('n1D2', 'decTruss', 'N1 1·2단 격자 연결부', { wt: 2.31, h: 0.5, shell: 0.85, skin: 'n1Truss' });
+  real('n1S1', 'tankXL@20-16', 'N1 1단(블록 A)', { h: 7.4, w: 3.6, wt: 2.42 });
+  real('n1E1', 'engSx30', 'N1 1단 NK-15 엔진 ×30', { h: 1.0, noz: ringPos(6, 0.62, 0).concat(ringPos(24, 2.02, 0)), nozS: 0.42 });
+  real('n1Fin', 'fin', 'N1 격자 안정판', {});
+  // 팰컨 9 · 헤비 (1 m = 0.42)
+  const nine = [[0, 0]].concat(ringPos(8, 0.53, 0));
+  real('f9Fair', 'fairing', '팰컨 페어링', { h: 3.6, fr: 1.09, br: 0.77 });
+  real('f9Pay', 'dec', '위성 분리 장치', { h: 0.15, skin: undefined });
+  real('f9S2', 'tankL', '팰컨 2단 탱크', { h: 4.0, w: 1.23 });
+  real('f9E2', 'engS', '2단 진공 멀린 엔진', { h: 1.7 });
+  real('f9D', 'dec', '팰컨 연결부', { h: 1.2, shell: 1.7 });
+  real('f9S1', ['tankXL', 'tankL'], '팰컨 1단 탱크', { h: 16.4, w: 1.23 });
+  real('f9E1', 'engSx9', '멀린 엔진 ×9', { h: 0.9, noz: nine, nozS: 0.42 });
+  real('f9Leg', 'legs', '팰컨 착륙 다리', {});
+  real('f9Grid', 'gridFin', '팰컨 격자 날개', {});
+  real('fhB', 'boosterCore', '팰컨 헤비 측면 부스터', { h: 19.4, r: 0.769, noz: nine, nozS: 0.42 });
+  // 스타십 (1 m = 0.24)
+  real('ssTop', 'ssNose', '스타십 기수', { h: 3.8 });
+  real('ssS2', 'tankL@16', '스타십 탱크', { h: 7.0, w: 1.73 });
+  real('ssE2', 'engLx3', '스타십 랩터 엔진 ×6', { h: 1.0, cluster: 6, noz: ringPos(3, 0.24, Q).concat(ringPos(3, 0.68, Q + Math.PI / 3)), nozS: 0.6 });
+  real('ssD', 'decTruss', '핫 스테이징 링', { h: 0.55, desc: '윗단 엔진을 먼저 켜고 분리하기 때문에, 불꽃이 빠져나갈 구멍이 뚫려 있어요.' });
+  real('ssS1', ['tankXL@16', 'tankL@16'], '슈퍼 헤비 탱크', { h: 15.3, w: 1.73 });
+  real('ssE1', 'engSx33', '슈퍼 헤비 랩터 엔진 ×33', { h: 0.8, noz: ringPos(3, 0.16, 0).concat(ringPos(10, 0.5, 0), ringPos(20, 0.92, 0)), nozS: 0.36 });
+  real('ssFlap', 'flap', '스타십 날개(플랩)', { skin: 'none' });
+  real('ssGrid', 'gridFin', '슈퍼 헤비 격자 날개', {});
+  // 우주왕복선 (1 m = 0.2)
+  real('stsET', 'etTank', '외부 연료탱크', { h: 9.4, w: 1.35, wt: 1.35 });
+  real('stsME', 'ssme', '왕복선 주 엔진 ×3', { h: 1.3, skin: undefined });
+  real('stsSRB', 'srbShuttle', '왕복선 고체 부스터', { h: 9.1, r: 0.375, dy: -1.3 });
   const PALETTE_ORDER = ['pod', 'chute', 'tankS', 'tankM', 'tankL', 'engS', 'engL', 'srb', 'dec'];
 
   const EXAMPLES = [

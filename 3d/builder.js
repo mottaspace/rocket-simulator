@@ -1,6 +1,6 @@
 // 3D 조립 화면(격납고): 끌어다 붙이기·탭해서 쌓기, 측면 부스터·날개 대칭, 도색·국기·이름·불꽃, 성능 표
 import * as THREE from './vendor/three.module.min.js';
-import { analyze3d, normalizeDesign, EXAMPLES3D, REAL_ROCKETS, FLAMES } from './physics3d.js';
+import { analyze3d, normalizeDesign, EXAMPLES3D, REAL_ROCKETS, SEQUENCES, FLAMES } from './physics3d.js';
 import { buildRocket, setFlameType } from './rocketModel.js';
 import { FLAGS, flagThumb } from './flags.js';
 
@@ -294,14 +294,15 @@ export class Builder {
     const f = e.facts, row = (k, v) => `<div><span>${k}</span><b>${esc(v)}</b></div>`;
     this.sheet('<h2>🚀 ' + esc(e.name) + '</h2><div class="bench-grid">' + row('나라', f.country) + row('첫 발사', f.first) + row('높이', f.height) + row('구성', f.stages) + '</div>' +
       '<p><b>엔진</b> ' + esc(f.engines) + '</p><p class="fact">💡 ' + esc(e.story) + '</p>' +
-      '<p class="muted">게임의 지구는 실제의 1/16 크기라서 로켓의 크기와 힘도 줄였어요. 단 구성·엔진 수·모양은 실제를 닮게 만들었어요. 부품을 바꿔 나만의 로켓으로 고쳐 볼 수도 있어요.</p>',
+      (SEQUENCES[e.key] ? '<p><b>실제 발사 순서</b> (이륙 = 0초)</p><table class="rank"><tbody>' + SEQUENCES[e.key].list.map(([t, x]) => `<tr><td style="white-space:nowrap">${esc(t)}</td><td>${esc(x)}</td></tr>`).join('') + '</tbody></table>' : '') +
+      '<p class="muted">게임의 지구는 실제의 1/16 크기라서 로켓의 크기와 힘도 줄였어요. 단 구성·엔진 수·모양과 발사 순서는 실제를 닮게 만들었고, 시간과 고도는 지구 크기에 맞춰 짧아졌어요. 왼쪽 아래 [자동]을 켜면 이 순서대로 날아가요. 부품을 바꿔 나만의 로켓으로 고쳐 볼 수도 있어요.</p>',
       [{ label: '조립 화면에서 보기' }, { label: '발사대로 ▶', primary: true, fn: () => { const a = analyze3d(this.design); if (a.ok) this.onLaunch(JSON.parse(JSON.stringify(this.design)), this.name); } }]);
   }
 
   // 선택한 엔진을 여러 개 묶기 (클러스터)
   selEngine() {
     const i = this.sel && this.sel.stack; if (i == null) return null;
-    const id = this.design.stack[i], p = PARTS[id]; if (!p || p.kind !== 'engine' || p.ion) return null;
+    const id = this.design.stack[i], p = PARTS[id]; if (!p || p.kind !== 'engine' || p.ion || p.noz || p.skin) return null;
     return { i, id, base: p.base || id, n: p.cluster || 1 };
   }
   openCluster() {
@@ -322,7 +323,7 @@ export class Builder {
   // 선택한 탱크의 굵기 바꾸기 (원뿔 포함)
   selTank() {
     const i = this.sel && this.sel.stack; if (i == null) return null;
-    const id = this.design.stack[i], p = PARTS[id]; if (!p || p.kind !== 'tank') return null;
+    const id = this.design.stack[i], p = PARTS[id]; if (!p || p.kind !== 'tank' || p.dw) return null;   // 실제 로켓 전용 탱크는 굵기 고정
     return { i, id, base: p.base || id, code: p.widthCode || '10' };
   }
   openWidth() {

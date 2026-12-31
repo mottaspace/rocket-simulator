@@ -2,6 +2,7 @@
 import * as THREE from './vendor/three.module.min.js';
 import { toFx } from './shading.js';
 import { decalCanvas } from './flags.js';
+import { makeSkins } from './realRockets.js';
 import { hullMaps, wearMap, noiseTexture, PANEL_M } from './surfaces.js';
 
 const { PARTS } = window.Parts;
@@ -87,6 +88,7 @@ function mat(key) {
     black: () => S({ color: 0x141518, roughness: 0.55, metalness: 0.2 }),
     steel: () => S({ color: 0x9aa0aa, roughness: 0.42, roughnessMap: wearMap(), metalness: 1.0 }),
     darkMetal: () => S({ color: 0x3a3d44, roughness: 0.68, roughnessMap: wearMap(), metalness: 0.85 }),
+    nozzleGray: () => S({ color: 0xa3a19d, roughness: 0.5, roughnessMap: wearMap(), metalness: 0.55, side: THREE.DoubleSide }),
     copper: () => S({ color: 0xb86a3a, roughness: 0.42, roughnessMap: wearMap(), metalness: 1.0, side: THREE.DoubleSide }),
     nozzleIn: () => S({ color: 0x1a1210, roughness: 0.9, metalness: 0.2, side: THREE.BackSide }),
     heat: () => S({ color: 0x3a2a20, roughness: 0.95, metalness: 0.05 }),
@@ -203,12 +205,12 @@ export function clusterLayout(id, w = 1) {
 // 부품마다 아래·위 굵기(몸통 반지름의 배수). 탱크는 스스로 정하고, 엔진은 바로 위 부품을, 분리기는 위아래를 이어 줌
 export function stackWidths(stack) {
   const n = stack.length, out = new Array(n);
-  const own = id => { const p = PARTS[id]; return p.kind === 'tank' ? { b: p.w || 1, t: p.wt || p.w || 1 } : (p.kind === 'engine' || p.kind === 'dec') ? null : { b: 1, t: 1 }; };
+  const own = id => { const p = PARTS[id]; return p.kind === 'tank' || p.w ? { b: p.w || 1, t: p.wt || p.w || 1 } : (p.kind === 'engine' || p.kind === 'dec') ? null : { b: 1, t: 1 }; };
   for (let i = 0; i < n; i++) {
     const p = PARTS[stack[i]], up = i > 0 ? out[i - 1].b : 1;
     let w = own(stack[i]);
     if (!w && p.kind === 'engine') w = { b: up, t: up };
-    if (!w) { const nx = i + 1 < n ? own(stack[i + 1]) : null; w = { t: up, b: nx ? nx.t : up }; }
+    if (!w) { const nx = i + 1 < n ? own(stack[i + 1]) : null; w = { t: p.skin && p.wt ? p.wt : i === 0 && p.skin ? (nx ? nx.t : 1) : up, b: nx ? nx.t : up }; }   // 떨어져 나간 실제 로켓 단은 원래 굵기 유지
     out[i] = w;
   }
   // 노즈콘은 바로 아래 부품의 굵기에 맞춤 (탈출 타워는 그대로)
@@ -236,28 +238,8 @@ function strut(m, A, B, r) {
 const ORB_SSME = [[0.3, 0], [-0.1, 0.24], [-0.1, -0.24]];   // 주 엔진 3개 (x, z)
 const ORB_OMS = [[0.42, 0.36], [0.42, -0.36]];               // 궤도 조종 엔진 2개
 function buildOrbiter(h, seg) {
-  const g = new THREE.Group(), white = mat('white'), black = mat('black');
-  g.add(cyl(0.6, 0.62, 0.7, seg, 'white', 0));                                   // 꼬리 부분
-  g.add(cyl(0.55, 0.6, h - 2.1, seg, 'white', 0.7));                             // 동체
-  g.add(ogive(0.55, 1.4, seg, 'white', h - 1.4));                                // 기수
-  const belly = new THREE.Mesh(new THREE.CylinderGeometry(0.565, 0.6, h - 2.1, seg, 1, true, Math.PI, Math.PI), black); belly.position.y = 0.7 + (h - 2.1) / 2; g.add(belly);   // 배 쪽 타일
-  const nosecap = ogive(0.556, 1.4, seg, 'black', h - 1.4); nosecap.scale.set(1.01, 1, 1.01); nosecap.position.x = -0.02; g.add(nosecap);
-  // 삼각 날개 (양쪽)
-  for (const s of [-1, 1]) {
-    const sh = new THREE.Shape(); sh.moveTo(0.45 * s, 0.35); sh.lineTo(2.35 * s, 0.55); sh.lineTo(2.35 * s, 1.05); sh.lineTo(0.95 * s, 3.2); sh.lineTo(0.5 * s, 4.6); sh.closePath();
-    const geo = new THREE.ExtrudeGeometry(sh, { depth: 0.1, bevelEnabled: false });
-    const w = new THREE.Mesh(geo, white); w.rotation.y = -Math.PI / 2; w.position.x = -0.32; g.add(w);
-    const wb = new THREE.Mesh(geo, black); wb.rotation.y = -Math.PI / 2; wb.position.x = -0.43; wb.scale.z = 0.3; g.add(wb);
-  }
-  // 꼬리 날개
-  { const sh = new THREE.Shape(); sh.moveTo(0.5, 0.3); sh.lineTo(1.5, 0.05); sh.lineTo(1.95, 0.35); sh.lineTo(0.55, 2.1); sh.closePath();
-    const t = new THREE.Mesh(new THREE.ExtrudeGeometry(sh, { depth: 0.08, bevelEnabled: false }), white); t.position.z = -0.04; g.add(t); }
-  // 화물칸 문 이음매, 조종실 창
-  const door = new THREE.Mesh(new THREE.BoxGeometry(0.04, h * 0.55, 0.03), mat('darkMetal')); door.position.set(0.56, h * 0.48, 0); g.add(door);
-  for (const z of [-0.18, 0, 0.18]) { const wnd = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.16, 0.14), mat('glass')); wnd.position.set(0.43, h - 1.15, z); wnd.rotation.z = -0.5; g.add(wnd); }
-  // 엔진: 주 엔진 3개 + 궤도 조종 엔진 포드 2개
-  for (const [x, z] of ORB_SSME) { const b = bell(0.09, 0.24, 0.6, Math.max(10, seg >> 1), -0.55); b.position.x = x; b.position.z = z; g.add(b); }
-  for (const [x, z] of ORB_OMS) { const pod = cyl(0.17, 0.2, 1.0, 12, 'white', 0.2); pod.position.x = x; pod.position.z = z; g.add(pod); const b = bell(0.05, 0.11, 0.28, 10, -0.05); b.position.x = x; b.position.z = z; g.add(b); }
+  const g = new THREE.Group();
+  realKit().orbiter(g, h, seg, ORB_SSME, ORB_OMS); realKit().merge(g);
   // 착륙 바퀴: 앞바퀴 1개(기수 아래) + 주바퀴 2개(날개 뿌리 아래). 배(-x) 쪽으로 내려옴
   const tire = new THREE.MeshStandardMaterial({ color: 0x1b1b1b, roughness: 0.9 });
   for (const [y, z, nose] of [[h - 1.75, 0, true], [1.55, 0.62, false], [1.55, -0.62, false]]) {
@@ -269,9 +251,15 @@ function buildOrbiter(h, seg) {
   return g;
 }
 
+// 산소통 서리용: 통 안에서의 높이 비율
+function frostUv(wall, h) { const wp = wall.geometry.attributes.position; wall.geometry.setAttribute('aTank', new THREE.Float32BufferAttribute(Array.from({ length: wp.count }, (_, i) => wp.getY(i) / h + 0.5), 1)); }
+let _real = null;
+const realKit = () => _real || (_real = makeSkins({ cyl, bell, ogive, mat, S, paint, strut, gridMat, realUv, frostUv, hullColor: () => hullMaps().color, wear: wearMap }));
+
 function partMesh(id, seg, P, opt, wd) {
   const p = PARTS[id], h = p.h, g = new THREE.Group();
   const W = wd || { b: 1, t: 1 };
+  if (p.skin && p.kind !== 'fairing') { realKit().skins[p.skin](g, { p, h, seg, P, opt: opt || {}, rb: RAD * W.b, rt: RAD * W.t, below: 0 }); return realKit().merge(g); }
   if (p.look === 'hidden' || p.look === 'ssme' || p.look === 'oms') return g;   // 궤도선 안에 그려지는 부품
   if (p.look === 'orbiter') { g.add(buildOrbiter(h, seg)); return g; }
   switch (p.kind) {
@@ -443,7 +431,8 @@ function partMesh(id, seg, P, opt, wd) {
 // 착륙 다리 펴기·격자 날개 펼치기 (분리된 부스터가 돌아올 때)
 export function setLanding(group, legs, grid) {
   group.traverse(o => {
-    if (o.userData.leg) o.rotation.x = legs ? -0.6 : 0;
+    if (o.userData.leg) o.rotation.x = legs ? (o.userData.open || -0.6) : 0;
+    if (o.userData.legStrut) o.visible = !!legs;
     if (o.userData.grid != null) { o.rotation.x = grid ? Math.PI / 2 : 0; o.position.z = o.userData.grid + (grid ? 0.25 : 0); }
   });
 }
@@ -453,6 +442,7 @@ export function buildRocket(design, quality, opt = {}) {
   const d = Array.isArray(design) ? { stack: design, radial: [] } : design;
   const seg = quality === 'low' ? 12 : quality === 'medium' ? 20 : 32;
   const P = paint(d.livery || {});
+  opt = { ...opt, flag: (d.livery || {}).flag };
   const group = new THREE.Group(), parts = [], nozzles = [], ys = [];
   const WS = stackWidths(d.stack);
   let y = 0;
@@ -461,7 +451,8 @@ export function buildRocket(design, quality, opt = {}) {
     m.position.y = y; m.userData = { stack: i };
     group.add(m); parts.push({ mesh: m, stack: i });
     ys[i] = y;
-    if (i === d.stack.length - 1 && PARTS[id].cluster > 1) {
+    if (i === d.stack.length - 1 && PARTS[id].noz) for (const [x, z] of PARTS[id].noz) nozzles.push([x, y + 0.05, z, PARTS[id].nozS, 'core']);
+    else if (i === d.stack.length - 1 && PARTS[id].cluster > 1) {
       const L = clusterLayout(id, WS[i].b), sz = NOZZLE_SIZE(L.base) * Math.max(0.3, L.s * 1.1), R = RAD * WS[i].b;
       for (const [x, z] of L.pos) nozzles.push([x * R, y, z * R, sz, 'core']);
     } else if (i === d.stack.length - 1 && (PARTS[id].kind === 'engine' || PARTS[id].kind === 'srb') && !['ssme', 'oms'].includes(PARTS[id].look)) nozzles.push([0, y, 0, NOZZLE_SIZE(id), PARTS[id].ion ? 'ion' : 'core']);
@@ -473,7 +464,7 @@ export function buildRocket(design, quality, opt = {}) {
   if (oi >= 0) {
     const om = parts.find(p => p.stack === oi).mesh;
     let ox = 0, oy = ys[oi];
-    if (ei > oi) { ox = RAD * WS[ei].b + 0.66; oy = ys[ei] + 0.9; om.position.set(ox, oy, 0); topY = Math.max(ys[ei] + PARTS[d.stack[ei]].h, oy + PARTS.orbiter.h); }
+    if (ei > oi) { ox = RAD * WS[ei].b + 0.66; oy = PARTS[d.stack[ei]].skin ? ys[ei] - 0.4 : ys[ei] + 0.9; om.position.set(ox, oy, 0); topY = Math.max(ys[ei] + PARTS[d.stack[ei]].h, oy + PARTS.orbiter.h); }
     const last = PARTS[d.stack[d.stack.length - 1]].look;
     if (last === 'ssme') for (const [x, z] of ORB_SSME) nozzles.push([ox + x, oy - 0.55, z, 0.7, 'core']);
     if (last === 'oms') for (const [x, z] of ORB_OMS) nozzles.push([ox + x, oy - 0.05, z, 0.32, 'core']);
@@ -481,13 +472,17 @@ export function buildRocket(design, quality, opt = {}) {
   // 위 단의 이온 엔진도 불꽃 표시
   d.stack.forEach((id, i) => { if (i < d.stack.length - 1 && PARTS[id].ion) nozzles.push([0, ys[i], 0, 0.6, 'ion']); });
   // 페어링: 맨 위에서 첫 분리기까지 덮는 덮개
-  if (d.stack[0] === 'fairing' && opt.fairing !== false) {
+  if (d.stack.length && PARTS[d.stack[0]].kind === 'fairing' && opt.fairing !== false) {
     let end = d.stack.findIndex((id, i) => i > 0 && PARTS[id].kind === 'dec'); if (end < 0) end = d.stack.length;
     const bottom = end > 1 ? ys[end - 1] : ys[0], shellH = Math.max(0.3, ys[0] - bottom), fr = RAD + 0.14;
     const g = new THREE.Group();
-    g.add(cyl(fr, fr, shellH, seg, P.body, bottom));
-    g.add(ogive(fr, PARTS.fairing.h + 0.6, seg, P.plain, ys[0]));
-    g.add(cyl(fr + 0.01, fr + 0.01, 0.12, seg, P.accent, bottom));
+    const fp = PARTS[d.stack[0]];
+    if (fp.skin) { const sk = new THREE.Group(); sk.position.y = ys[0]; realKit().skins[fp.skin](sk, { p: fp, h: fp.h, seg, P, opt, below: ys[0] - bottom }); realKit().merge(sk); g.add(sk); }
+    else {
+      g.add(cyl(fr, fr, shellH, seg, P.body, bottom));
+      g.add(ogive(fr, PARTS.fairing.h + 0.6, seg, P.plain, ys[0]));
+      g.add(cyl(fr + 0.01, fr + 0.01, 0.12, seg, P.accent, bottom));
+    }
     g.userData = { stack: 0 };
     const old = parts.find(p => p.stack === 0); if (old) { group.remove(old.mesh); parts.splice(parts.indexOf(old), 1); }
     group.add(g); parts.push({ mesh: g, stack: 0 });
@@ -497,7 +492,9 @@ export function buildRocket(design, quality, opt = {}) {
     const p = PARTS[r.id], g = new THREE.Group(), wAt = WS[r.at] ? Math.max(WS[r.at].b, WS[r.at].t) : 1, RA = RAD * wAt, hostH = PARTS[d.stack[r.at]].h;
     for (let k = 0; k < r.n; k++) {
       const a = k / r.n * Math.PI * 2 + Math.PI / 4 + (r.rot || 0), b = new THREE.Group();
-      if (p.kind === 'fin' && p.look === 'flap') {
+      if (p.kind === 'fin' && p.skin) {
+        realKit().skins[p.skin](b, { p, h: p.h, seg, P, opt, RA, hostH }); realKit().merge(b); b.position.y = ys[r.at]; b.rotation.y = a;
+      } else if (p.kind === 'fin' && p.look === 'flap') {
         const hh = Math.min(p.h, hostH * 0.9), fl = new THREE.Mesh(new THREE.BoxGeometry(0.06, hh, 0.95), mat('black'));
         fl.position.set(0, hh / 2 + 0.2, RA + 0.45); b.add(fl); b.position.y = ys[r.at]; b.rotation.y = a;
       } else if (p.kind === 'fin' && p.look === 'grid') {
@@ -519,14 +516,16 @@ export function buildRocket(design, quality, opt = {}) {
       } else {
         const br = p.r || BR;
         b.add(partMesh(r.id, seg, P, opt));
-        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.2), mat('darkMetal')); strut.position.set(0, p.h * 0.75, -(br + 0.05)); b.add(strut);
+        const by = ys[r.at] + (p.dy || 0);
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.2), mat('darkMetal')); strut.position.set(0, p.h * 0.75, -(br + 0.05)); strut.visible = !p.off; b.add(strut);
         const strut2 = strut.clone(); strut2.position.y = p.h * 0.25; b.add(strut2);
-        const off = RA + br + 0.06;
-        b.position.set(Math.sin(a) * off, ys[r.at], Math.cos(a) * off); b.rotation.y = a;
-        if (p.look === 'core') {
+        const off = p.off || RA + br + 0.06;
+        b.position.set(Math.sin(a) * off, by, Math.cos(a) * off); b.rotation.y = a;
+        if (p.noz) for (const [lx, lz] of p.noz) nozzles.push([Math.sin(a) * off + lx * Math.cos(a) + lz * Math.sin(a), by, Math.cos(a) * off - lx * Math.sin(a) + lz * Math.cos(a), p.nozS, 'booster']);
+        else if (p.look === 'core') {
           // 부스터 엔진 9개 각각 불꽃 (부스터 쪽 좌표 → 로켓 좌표로 회전)
           for (const [x, z] of LAYOUTS[9]) { const lx = x * br * 0.95, lz = z * br * 0.95; nozzles.push([Math.sin(a) * off + lx * Math.cos(a) + lz * Math.sin(a), ys[r.at] - 0.35, Math.cos(a) * off - lx * Math.sin(a) + lz * Math.cos(a), 0.45, 'booster']); }
-        } else nozzles.push([Math.sin(a) * off, ys[r.at], Math.cos(a) * off, p.look === 'cone' ? 0.9 : 0.75, 'booster']);
+        } else nozzles.push([Math.sin(a) * off, by, Math.cos(a) * off, p.look === 'cone' ? 0.9 : 0.75, 'booster']);
       }
       g.add(b);
     }
@@ -538,7 +537,7 @@ export function buildRocket(design, quality, opt = {}) {
   if ((lv.flag && lv.flag !== 'NONE') || opt.name || lv.mark) {
     let best = -1, bh = 0;
     d.stack.forEach((id, i) => { if (['tank', 'lab'].includes(PARTS[id].kind) && PARTS[id].h > bh) { bh = PARTS[id].h; best = i; } });
-    if (best >= 0) {
+    if (best >= 0 && !PARTS[d.stack[best]].skin) {   // 실제 로켓은 전용 도색에 깃발이 들어 있음
       const tex = new THREE.CanvasTexture(decalCanvas(lv.flag, opt.name, lv.mark, lv.accent)); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
       const rr = RAD * (WS[best].b + WS[best].t) / 2, hh = Math.min(bh * 0.86, 4.2), wAng = (hh / 4) / rr;
       const decal = new THREE.Mesh(new THREE.CylinderGeometry(RAD * WS[best].t + 0.012, RAD * WS[best].b + 0.012, hh, 24, 1, true, -wAng / 2, wAng),

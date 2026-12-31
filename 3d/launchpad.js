@@ -345,17 +345,19 @@ export class LaunchComplex {
     s.t += dt;
     const ign = rk.ignited;
     if (ign && s.ign < 0) s.ign = s.t;
+    const go = ign && !rk.hold;                               // 0초: 고정장치가 풀리는 순간
+    if (go && !(s.go >= 0)) s.go = s.t;
     // 이렉터: 비행 화면에 들어오고 2초 뒤 클램프를 풀고 바닥까지 눕기 (약 8초, 점화되면 서둘러)
-    if (s.t > 2 || ign) s.erect = Math.min(1, s.erect + dt / (ign ? 2 : 8));
+    if (s.t > 2 || ign || s.hurry) s.erect = Math.min(1, s.erect + dt / (ign ? 2 : s.hurry ? 4 : 8));
     if (s.erect > 0 && !s.announced.erStart && !ign) { s.announced.erStart = 1; out.push('이렉터(로켓을 세우는 장치)가 클램프를 풀고 뒤로 눕고 있어요.'); }
     if (s.erect >= 1 && !s.announced.erect && !ign) { s.announced.erect = 1; out.push('이렉터가 바닥에 내려앉았어요. 발사 준비 완료!'); }
-    if (ign) {
-      const k = s.t - s.ign;
+    if (go) {
+      const k = s.t - s.go;
       s.umb = Math.min(1, k / 0.4);                         // 엄빌리칼 분리
       if (k > 0.3) s.arm = Math.min(1, s.arm + dt / 2.2);    // 작업 암 젖힘
-      if (!s.announced.umb) { s.announced.umb = 1; out.push('엄빌리칼 분리! 연료·전기를 대 주던 줄이 떨어져요.\n화염유도로에 물을 뿌려 열과 소리를 줄여요.'); }
+      if (!s.announced.umb && k > 1.4) { s.announced.umb = 1; out.push('엄빌리칼 분리! 연료·전기를 대 주던 줄이 떨어졌어요.\n화염유도로에는 물을 뿌려 열과 소리를 줄여요.'); }
     }
-    if (rk.lifted) s.hold = Math.min(1, s.hold + dt / 0.25);  // 지상고정장치 풀림
+    if (go) s.hold = Math.min(1, s.hold + dt / 0.25);  // 지상고정장치 풀림
     this.apply();
     return out;
   }

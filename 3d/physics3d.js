@@ -109,7 +109,7 @@ export function makeLander(d, info) {
   const hz = horizon(d.pos), vh = V.sub(d.vel, V.mul(hz.up, V.dot(d.vel, hz.up)));
   const backDv = V.len(vh) * 1.9 + 250;
   const L = { ...info, phase: 'flip', burn: 0, legs: false, grid: false, t: 0, result: null, dv, entryDone: false };
-  if (dv > backDv + 480) { L.mode = 'rtls'; L.target = LZ_LIST[(info.slot || 0) % LZ_LIST.length].slice(); L.ground = 0; }
+  if (dv > backDv + 600) { L.mode = 'rtls'; L.target = LZ_LIST[(info.slot || 0) % LZ_LIST.length].slice(); L.ground = 0; }
   else {
     const pr = predictImpact(d.pos, d.vel, 'booster', 2.0 * AREA * (info.area || 1) / m0);
     L.mode = 'ship'; L.target = pr.orbit ? V.mul(V.norm(d.pos), PLANET.R) : pr.pos; L.ground = SEA_DECK; L.phase = 'coast';
@@ -373,7 +373,7 @@ export class Rocket3D {
     this.state = 'pad';
     this.chute = 'none';
     this.balloon = this.design.stack[0] === 'balloon' ? 'ready' : 'none';
-    this.fairing = this.design.stack.includes('fairing') ? 'on' : 'none';
+    this.fairing = this.design.stack.some(id => PARTS[id].kind === 'fairing') ? 'on' : 'none';
     this.debris = []; this.events = [];
     this.max = { alt: 0, vel: 0, q: 0, heat: 0, hvel: 0, aoa: 0 };
     this.reachedSpace = false; this.orbited = false;
@@ -387,7 +387,30 @@ export class Rocket3D {
     this.unstableWarned = false; this.fuelOut = false;
     this.lockSasUntil = 0; this.lockThrottleUntil = 0; this.strikeAt = -1;
     this.sailOpen = false;
+    // 발사 시퀀스: 실제 로켓 예제를 고치지 않고 쓸 때만 그 로켓의 순서를 따름
+    const real = REAL_ROCKETS.find(e => e.key === this.design.real);
+    this.seq = real && real.design.stack.join() === this.design.stack.join() ? SEQUENCES[real.key] : null;
+    this.hold = false; this.holdT = 0; this.hot = null; this.sepT = -99;
   }
+  // 점화를 이륙 몇 초 전에 하는지 (고체 로켓은 끌 수 없어서 이륙 순간에 켬)
+  get ignitionLead() {
+    const s = this.active;
+    if (this.lifted || this.design.launch === 'rail' || !s || !s.ids.some(id => PARTS[id].kind === 'engine' && !PARTS[id].ion)) return 0;
+    return this.seq ? this.seq.lead : 3;
+  }
+  // 아직 남은 윗단들이 낼 수 있는 속도 변화량
+  get dvAbove() {
+    let m = 0, dv = 0;
+    for (let i = this.segs.length - 1; i >= 1; i--) {
+      const s = this.segs[i], e = s.ids.map(id => PARTS[id]).filter(q => q.kind === 'engine' && !q.ion); m += segMass(s);
+      const F = e.reduce((a, q) => a + q.thrust, 0), use = Math.max(0, s.liquid - s.reserve);
+      if (F && use) dv += F / e.reduce((a, q) => a + q.thrust / q.ispV, 0) * G0 * Math.log(m / (m - use));
+    }
+    return dv;
+  }
+  // 다음 분리가 '로켓에서 우주선 분리'인지 (소유즈·새턴 5·N1)
+  get craftNext() { return !!(this.seq && this.seq.craft && this.segs.length === 2); }
+  get upperPowered() { return this.segs.slice(1).some(s => s.ids.some(id => PARTS[id].kind === 'engine' && !PARTS[id].ion)); }
 
   get parts() {
     const stack = [], radial = [];
@@ -408,7 +431,7 @@ export class Rocket3D {
   get active() { return this.segs[0]; }
   get height() { return this.segs.reduce((a, s) => a + s.ids.reduce((b, id) => b + PARTS[id].h, 0), 0); }
   hasPart(kind) { return this.segs.some(s => has(s, kind)); }
-  get hasChute() { return this.segs.some(s => s.ids.includes('chute')); }
+  get hasChute() { return this.segs.some(s => has(s, 'chute')); }
   get gliding() { return this.segs.length === 1 && this.segs[0].ids.some(id => PARTS[id].glider); }
   get hasFins() { return this.segs.some(s => s.fins.length || s.ids.some(id => PARTS[id].glider)); }
   get isSatellite() { return this.segs.length === 1 && isSatSeg(this.segs[0]); }
@@ -427,6 +450,7 @@ export class Rocket3D {
     if (this.balloon === 'ready') return 'balloon';
     if (this.balloon === 'rising') return 'release';
     if (!this.ignited) return 'launch';
+    if (this.hold || this.hot) return 'none';   // 고정장치가 붙잡고 있거나 핫 스테이징 중
     const s = this.active;
     if (s && s.boosters.some(b => b.attached)) return 'boosters';
     if (this.segs.length > 1) return this.segs.length === 2 && isSatSeg(this.segs[1]) ? 'deploy' : 'stage';
@@ -436,7 +460,7 @@ export class Rocket3D {
   orbit() { return orbit(this.pos, this.vel); }
   // 가장 굵은 부품 기준 정면 면적 배수 (굵은 로켓은 공기저항도 큼)
   get areaK() {
-    if (this._akV !== this.version) { this._akV = this.version; let w = 1; for (const s of this.segs) for (const id of s.ids) w = Math.max(w, PARTS[id].w || 1); this._ak = w * w; }
+    if (this._akV !== this.version) { this._akV = this.version; let w = 1; for (const s of this.segs) for (const id of s.ids) w = Math.max(w, PARTS[id].dw || PARTS[id].w || 1); this._ak = w * w; }
     return this._ak;
   }
   addImpact(d, name) {
@@ -458,8 +482,12 @@ export class Rocket3D {
       const i = s.ids.findIndex(id => PARTS[id].kind === kind);
       if (i >= 0) {
         const id = s.ids[i]; s.ids.splice(i, 1); s.idx.splice(i, 1); s.dry -= PARTS[id].mass;
-        this.debris.push({ design: { stack: [id], radial: [] }, pos: V.add(this.pos, V.mul(this.fwd, this.height)), vel: V.add(this.vel, V.mul(this.sideDirs(1)[0], 6)), fwd: this.fwd.slice(), spin: 0.8, life: 40, kind });
-        if (kind === 'fairing') this.addImpact(this.debris[this.debris.length - 1], '페어링');
+        const at = V.add(this.pos, V.mul(this.fwd, this.height)), tower = PARTS[id].look === 'les';
+        const shed = (dir, dv, half) => this.debris.push({ design: { stack: [id], radial: [], livery: this.design.livery }, pos: V.add(at, V.mul(dir, half ? 0.15 : 0)), vel: V.add(this.vel, V.mul(dir, dv)), fwd: this.fwd.slice(), spin: half ? half * 0.5 : 0.8, life: 40, kind, half });
+        if (kind === 'fairing' && !tower) { const q = this.sideDirs(4); shed(q[1], 6, 1); shed(q[3], 6, -1); }   // 페어링은 두 쪽으로 갈라져 양옆으로
+        else if (tower) { shed(this.fwd, 22, 0); this.debris[this.debris.length - 1].vel = V.add(this.debris[this.debris.length - 1].vel, V.mul(this.sideDirs(1)[0], 7)); this.debris[this.debris.length - 1].spin = 0.15; }   // 탈출 타워는 앞쪽으로 날아감
+        else shed(this.sideDirs(1)[0], 6, 0);
+        if (kind === 'fairing') this.addImpact(this.debris[this.debris.length - 1], PARTS[id].look === 'les' ? '탈출 타워' : '페어링');
         this.version++;
         return true;
       }
@@ -467,6 +495,17 @@ export class Rocket3D {
     return false;
   }
 
+  // 이륙 전 점화: 지상고정장치가 붙잡은 채 추력을 키움 (연료는 아직 줄지 않는 것으로 단순화)
+  beginIgnition() {
+    if (this.nextAction !== 'launch') return;
+    this.ignited = true; this.state = 'flying'; this.hold = true; this.holdT = 0;
+    this.log(this.seq && this.seq.ign || '엔진 점화! 지상고정장치가 로켓을 붙잡은 채 추력을 키워요.');
+  }
+  release() {
+    if (!this.hold) return;
+    this.hold = false;
+    if (this.seq && this.seq.rel) this.log(this.seq.rel);
+  }
   ignite() {
     this.ignited = true; this.state = 'flying';
     if (this.design.launch === 'rail' && !this.lifted && this.balloon === 'none') {
@@ -487,29 +526,41 @@ export class Rocket3D {
         b.attached = false;
         const pb = PARTS[b.id];
         this.sideDirs(b.n).forEach((dir, k) => {
-          const d = { design: { stack: [b.id], radial: [] }, pos: V.add(this.pos, V.mul(dir, 1.3)), vel: V.add(this.vel, V.mul(dir, 4)), fwd: this.fwd.slice(), spin: (Math.random() - 0.5) * 0.8, life: 50 };
+          const d = { design: { stack: [b.id], radial: [], livery: this.design.livery }, pos: V.add(this.pos, V.mul(dir, 1.3)), vel: V.add(this.vel, V.mul(dir, 4)), fwd: this.fwd.slice(), spin: (Math.random() - 0.5) * 0.8, life: 50 };
           this.debris.push(d);
           if (b.reserve && b.fuel > 0) { d.life = Infinity; d.spin = 0; d.name = '측면 부스터 ' + (k + 1); d.lander = makeLander(d, { dry: pb.mass, fuel: b.fuel, thrust: pb.thrust, isp: (pb.ispSL + pb.ispV) / 2, name: d.name, slot: k }); this.addImpact(d, d.name); }
           else if (k === 0) this.addImpact(d, (pb.look === 'sts' ? '고체 부스터 ' : '측면 부스터 ') + b.n + '개');
         });
       }
-      this.version++; this.log('측면 부스터 분리!');
+      this.version++; this.sepT = this.t; this.log('측면 부스터 분리!', 'info', this.seq && this.seq.boost ? { fact: this.seq.boost } : {});
       return a;
     }
+    // 핫 스테이징: 윗단 엔진을 먼저 켜고 잠시 뒤 아랫단을 떼어 냄
+    if (a === 'stage' && this.seq && this.seq.hot && this.upperPowered && !this.craftNext) {
+      this.hot = { t: 0.9 };
+      this.log((this.stageNo + 2 + (this.seq.no || 0)) + '단 엔진 점화! 붙어 있는 채로 켜는 핫 스테이징이에요.', 'info', { fact: this.seq.hot });
+      return a;
+    }
+    if (a === 'chute') { this.chute = 'armed'; this.log('낙하산 준비 — 안전한 속도가 되면 자동으로 펴져요.'); return a; }
+    return this.separate(a);
+  }
+
+  separate(a) {
     if (a === 'stage' || a === 'deploy') {
+      const craft = this.craftNext;
       if (a === 'deploy' && this.fairing === 'on') { this.removePart('fairing'); this.fairing = 'off'; this.log('페어링 분리'); }
       const seg = this.segs.shift();
       const h = seg.ids.reduce((x, id) => x + PARTS[id].h, 0);
       const fins = seg.fins.map(f => ({ at: seg.idx.indexOf(f.at), id: f.id, n: f.n }));
-      this.debris.push({ design: { stack: seg.ids, radial: fins }, pos: this.pos.slice(), vel: V.sub(this.vel, V.mul(this.fwd, 2)), fwd: this.fwd.slice(), spin: (Math.random() - 0.5) * 0.5, life: 60 });
-      this.stageNo++;
+      this.debris.push({ design: { stack: seg.ids, radial: fins, livery: this.design.livery }, pos: this.pos.slice(), vel: V.sub(this.vel, V.mul(this.fwd, 2)), fwd: this.fwd.slice(), spin: (Math.random() - 0.5) * 0.5, life: 60 });
+      this.stageNo++; this.sepT = this.t;
       if (seg.reserve && seg.liquid > 0) {
         const d = this.debris[this.debris.length - 1], eng = seg.ids.filter(id => PARTS[id].kind === 'engine').map(id => PARTS[id]);
         d.life = Infinity; d.spin = 0; d.name = this.stageNo + '단';
-        d.lander = makeLander(d, { dry: seg.dry, fuel: seg.liquid, thrust: eng.reduce((a, p) => a + p.thrust, 0), isp: eng.reduce((a, p) => a + (p.ispSL + p.ispV) / 2, 0) / Math.max(1, eng.length), area: Math.max(1, ...seg.ids.map(id => (PARTS[id].w || 1) ** 2)), name: d.name });
+        d.lander = makeLander(d, { dry: seg.dry, fuel: seg.liquid, thrust: eng.reduce((a, p) => a + p.thrust, 0), isp: eng.reduce((a, p) => a + (p.ispSL + p.ispV) / 2, 0) / Math.max(1, eng.length), area: Math.max(1, ...seg.ids.map(id => (PARTS[id].dw || PARTS[id].w || 1) ** 2)), name: d.name });
       }
       const isET = seg.ids.some(id => PARTS[id].look === 'et');
-      this.addImpact(this.debris[this.debris.length - 1], a === 'deploy' ? '위성을 올린 마지막 단' : isET ? '외부 탱크' : this.stageNo + '단');
+      this.addImpact(this.debris[this.debris.length - 1], a === 'deploy' ? '위성을 올린 마지막 단' : isET ? '외부 탱크' : (this.stageNo + (this.seq && this.seq.no || 0)) + '단');
       // 외부 탱크 옆에 붙은 궤도선은 위로 옮겨 가지 않음 (탱크 아래쪽과 거의 같은 높이)
       this.pos = V.add(this.pos, V.mul(this.fwd, seg.ids.some(id => PARTS[id].look === 'et') ? 0.9 : h));
       this.version++;
@@ -517,10 +568,11 @@ export class Rocket3D {
         const ob = this.orbit(), ok = !ob.escape && ob.pe > PLANET.atm;
         this.deployedSat = { ok, ids: this.segs[0].ids.slice() };
         this.log(ok ? '위성 분리 성공! 궤도를 돌기 시작했어요.' : '위성을 분리했지만 궤도가 낮아 다시 떨어져요…', ok ? 'good' : 'bad');
-      } else this.log(isET ? '외부 탱크 분리! 이제 궤도선의 작은 엔진(OMS)으로 궤도를 다듬어요.' : '단 분리!');
+      } else this.log(isET ? '외부 탱크 분리! 이제 궤도선의 작은 엔진(OMS)으로 궤도를 다듬어요.' : craft ? '로켓 마지막 단에서 우주선 분리!' : (this.stageNo + (this.seq && this.seq.no || 0)) + '단 분리!', 'info', this.seq && !this.orbited && (this.seq.hot || isET) && this.seq.sep && this.seq.sep[this.stageNo - 1] ? { fact: this.seq.sep[this.stageNo - 1] } : {});
+      // 핫 스테이징이 아니면 조금 떨어진 뒤에 윗단 엔진을 켬
+      if (a === 'stage' && !craft && !(this.seq && this.seq.hot) && this.segs[0].ids.some(id => PARTS[id].kind === 'engine' && !PARTS[id].ion)) { this.lockThrottleUntil = Math.max(this.lockThrottleUntil, this.t + (this.seq && this.seq.gap || 1.5)); this.lit = false; }
       return a;
     }
-    if (a === 'chute') { this.chute = 'armed'; this.log('낙하산 준비 — 안전한 속도가 되면 자동으로 펴져요.'); }
     return a;
   }
 
@@ -544,8 +596,12 @@ export class Rocket3D {
   update(dt) {
     // dt를 정확히 나눠서 진행 (반올림하면 로켓 시간이 우주 시계와 어긋나 ISS와 멀어짐)
     const n = Math.max(1, Math.ceil(dt / DT - 1e-9)), h = dt / n;
-    for (let i = 0; i < n; i++) this.step(h);
-    for (const d of this.debris) this.stepDebris(d, dt);
+    const late = new Map();   // 이번 계산 도중에 떨어져 나온 부품은 남은 시간만큼만 움직임 (안 그러면 앞으로 튀어 나감)
+    for (let i = 0; i < n; i++) {
+      const n0 = this.debris.length, hot = !!this.hot; this.step(h);
+      for (let k = n0; k < this.debris.length; k++) late.set(this.debris[k], (hot ? n - i : n - 1 - i) * h);
+    }
+    for (const d of this.debris) { const q = late.has(d) ? late.get(d) : dt; if (q > 1e-9) this.stepDebris(d, q); }
     this.debris = this.debris.filter(d => d.life > 0);
   }
 
@@ -588,6 +644,15 @@ export class Rocket3D {
 
   step(dt) {
     if (this.state === 'landed' || this.state === 'crashed') return;
+    if (this.hold) {   // 고정된 채 추력 상승
+      this.holdT += dt; const k = Math.min(1, this.holdT / 1.6) * this.throttle, a = this.active; this.fwd = horizon(this.pos).up; this.vel = [0, 0, 0];
+      this.coreThrust = k * a.ids.reduce((x, id) => x + (PARTS[id].kind === 'engine' && !PARTS[id].ion ? PARTS[id].thrust : 0), 0);
+      this.thrustNow = this.coreThrust + k * a.boosters.reduce((x, b) => x + (LIQUID_BOOSTER(b.id) ? PARTS[b.id].thrust * b.n : 0), 0);
+      if (!this.fullTold && k > 0.99 && this.holdT > this.ignitionLead * 0.6) { this.fullTold = true; this.log(this.seq && this.seq.full || '추력 충분! 곧 지상고정장치를 풀어요.'); }
+      return;
+    }
+    if (this.hot && (this.hot.t -= dt) <= 0) { this.hot = null; this.separate('stage'); }
+    if (this.lit === false && this.t >= this.lockThrottleUntil && this.throttle > 0) { this.lit = true; if (this.active && this.active.liquid > 0 && !this.active.ids.some(id => PARTS[id].look === 'oms')) this.log((this.stageNo + 1 + (this.seq && this.seq.no || 0)) + '단 엔진 점화!', 'info', this.seq && this.seq.sep && this.seq.sep[this.stageNo - 1] ? { fact: this.seq.sep[this.stageNo - 1] } : {}); }
     const r = this.r, alt = r - PLANET.R, up = V.mul(this.pos, 1 / r);
     const rho = density(alt), press = rho / PLANET.rho0;
     this.wind = this.windAt(this.pos, alt); this.windSpeed = V.len(this.wind);
@@ -709,7 +774,7 @@ export class Rocket3D {
     }
     if (nalt > PLANET.atm && !this.reachedSpace) { this.reachedSpace = true; this.log('우주에 도착했어요!', 'good'); }
     if (nalt > PLANET.atm && !this.orbited) { const ob = this.orbit(); if (!ob.escape && ob.pe > PLANET.atm) { this.orbited = true; this.log(this.hasPart('pod') && this.segs.some(s2 => s2.ids.includes('catPod')) ? '궤도 진입 성공! 냥~ 무중력이다냥!' : '궤도 진입 성공!', 'good'); } }
-    if (this.fairing === 'on' && nalt > 50000) { this.removePart('fairing'); this.fairing = 'off'; this.log('페어링 분리 — 공기가 거의 없어 이제 벗겨도 돼요.'); }
+    if (this.fairing === 'on' && nalt > (this.seq ? this.seq.fairAlt || PLANET.atm : 50000) && this.t - this.sepT > 5 && !this.hot && (this.seq && this.seq.fair === 'boosters' ? !this.active.boosters.some(b => b.attached) : this.stageNo > 0 || !this.upperPowered)) { this.removePart('fairing'); this.fairing = 'off'; this.log(PARTS[this.design.stack[0]].look === 'les' ? '비상 탈출 타워 분리 — 위험한 구간을 지나 이제 필요 없어요.' : '페어링 분리 — 공기가 거의 없어 이제 벗겨도 돼요.', 'info', this.seq && this.seq.fairFact ? { fact: this.seq.fairFact } : {}); }
     // 연료가 바닥났는데 궤도에 못 오름
     if (!this.fuelOut && this.ignited && !this.orbited && nalt > 2000 && !this.anyFuel && !this.isSatellite) {
       this.fuelOut = true;
@@ -799,14 +864,14 @@ export class Rocket3D {
 export class Autopilot {
   // opts.planeN: 맞출 궤도면의 법선(예: ISS 궤도면), opts.pe: 원형화를 끝낼 근지점
   constructor(rk, targetAp = 65000, opts = {}) { this.rk = rk; this.phase = 'asc'; this.targetAp = targetAp; this.planeN = opts.planeN || null; this.peTarget = opts.pe || 50000; }
-  get label() { return { balloon: '풍선 상승 중', asc: '상승·중력 선회', coast: '원지점까지 관성 비행', circ: '궤도 원형화 가속', done: '궤도 진입 완료' }[this.phase] || ''; }
+  get label() { return { balloon: '풍선 상승 중', asc: '상승·중력 선회', coast: '원지점까지 관성 비행', circ: '궤도 원형화 가속', guide: '궤도로 가속 중', done: '궤도 진입 완료' }[this.phase] || ''; }
   update() {
     const rk = this.rk;
     if (rk.nextAction === 'balloon') { rk.stage(); this.phase = 'balloon'; return; }
     if (rk.balloon === 'rising') { this.phase = 'balloon'; return; }
     if (this.phase === 'balloon') this.phase = 'asc';
     if (rk.nextAction === 'launch') { rk.throttle = 1; rk.stage(); return; }
-    if (rk.state !== 'flying') return;
+    if (rk.state !== 'flying' || rk.hold) return;
     const hz = horizon(rk.pos), alt = rk.alt, ob = rk.lifted ? rk.orbit() : null;
     rk.sas = 'off'; rk.tiltDir = [0, 0, 0];
     // 수평 방향: 보통은 동쪽, 궤도면이 정해지면 그 면 안의 진행 방향 (옆으로 벗어난 속도는 조금씩 되돌림)
@@ -814,13 +879,20 @@ export class Autopilot {
     if (this.planeN) { const d0 = V.norm(V.cross(this.planeN, hz.up)), vn = V.dot(rk.vel, this.planeN), vh = Math.max(60, V.len(rk.vel)); D = V.norm(V.sub(d0, V.mul(this.planeN, Math.max(-0.35, Math.min(0.35, vn / vh * 1.5))))); }
     const aim = p => V.norm(V.add(V.mul(hz.up, Math.cos(p)), V.mul(D, Math.sin(p))));
     const rel = V.sub(rk.vel, rk.wind), va = V.len(rel);
-    const limitAoa = d => { if (va < 30 || rk.q < 1500) return d; const allow = 0.35 - 0.25 * Math.min(1, rk.q / 25000); return V.toward(V.mul(rel, 1 / va), d, allow); };
+    const limitAoa = d => { if (va < 30 || rk.q < 1500) return d; const allow = Math.min(rk.q > 5000 ? 0.2 : 1, 0.35 - 0.25 * Math.min(1, rk.q / 25000)); return V.toward(V.mul(rel, 1 / va), d, allow); };
     // 최대 동압 근처에서는 실제 로켓처럼 추력을 줄임 (액체 엔진만)
     const maxQThrottle = rk.q > 35000 ? Math.max(0.35, 1 - (rk.q - 35000) / 15000) : 1;
-    if (this.phase === 'asc') {
+    if (rk.seq && this.phase === 'asc' && (alt > 12000 || rk.stageNo > 0)) this.phase = 'guide';
+    if (this.phase === 'guide') this.guide(rk, hz, alt, ob, aim, limitAoa, maxQThrottle);
+    else if (this.phase === 'asc') {
       const base = rk.balloon === 'released' ? BALLOON_TOP + 300 : 800;
-      rk.fwd = limitAoa(aim(alt < base ? 0 : Math.min(1.45, Math.sqrt((alt - base) / 27000) * 1.45))); rk.throttle = maxQThrottle;
-      if (ob && ob.ap > this.targetAp) { rk.throttle = 0; this.phase = 'coast'; }
+      rk.fwd = limitAoa(aim(alt < base ? 0 : Math.min(1.45, Math.sqrt((alt - base) / (rk.seq && rk.seq.turn || 27000)) * 1.45))); rk.throttle = maxQThrottle;
+      if (ob && ob.ap > this.targetAp) {
+        rk.throttle = 0; this.phase = 'coast';
+        // 윗단만으로 궤도에 갈 수 있으면 아랫단은 여기서 떼어 냄 (실제처럼 1단 분리 → 페어링 분리 순서)
+        const left = Math.sqrt(PLANET.mu / (PLANET.R + this.targetAp)) - rk.horizSpeed * 0.95;
+        if (rk.nextAction === 'stage' && rk.upperPowered && rk.dvAbove > left * 1.15 + 150) { rk.stage(); this.phase = 'guide'; }
+      }
     } else if (this.phase === 'coast') {
       rk.fwd = limitAoa(aim(Math.PI / 2)); rk.throttle = 0;
       if (rk.vertSpeed < (alt > PLANET.atm ? 150 : 10)) this.phase = 'circ';
@@ -834,24 +906,91 @@ export class Autopilot {
       // 목표 근지점에 닿거나, 이미 충분히 안전한 궤도인데 원지점만 높아지고 있으면 멈춤
       if (ob && (ob.pe > this.peTarget || (ob.pe > PLANET.atm + 10000 && ob.ap > this.targetAp * 1.15))) { rk.throttle = 0; this.phase = 'done'; }
     }
+    if (rk.seq && rk.seq.coreLow && alt > 1000 && rk.active && rk.active.boosters.some(b => b.attached)) rk.throttle = Math.min(rk.throttle, rk.seq.coreLow);   // 가운데 코어는 힘을 줄여 연료를 아낌
     const act = rk.nextAction;
     if (act === 'boosters' && rk.active.boosters.every(b => !b.attached || b.fuel <= (b.reserve || 0))) rk.stage();
+    else if (act === 'stage' && this.phase === 'guide') this.sequence(rk, ob);
     else if (act === 'stage' && (rk.stageFuelFrac === 0 || this.phase === 'done')) rk.stage();
     else if (act === 'deploy' && this.phase === 'done') rk.stage();
+  }
+  // 실제 로켓처럼 단을 이어 가며 쉬지 않고 가속: 남은 시간 동안 목표 고도에서 수직 속도가 0이 되도록 기울기와 추력을 정함
+  guide(rk, hz, alt, ob, aim, limitAoa, maxQ) {
+    const hT = (this.targetAp + this.peTarget) / 2, vh = rk.horizSpeed, vs = rk.vertSpeed, dh = hT - alt;
+    const left = Math.sqrt(PLANET.mu / (PLANET.R + hT)) - vh, F = rk.active ? rk.active.ids.reduce((x, id) => x + (PARTS[id].kind === 'engine' ? PARTS[id].thrust : 0), 0) : 0, aMax = Math.max(0.5, F / rk.mass);
+    const want = dh > 1500 ? Math.max(25, Math.min(170, 1.7 * dh / Math.max(60, vs))) : 25;
+    const tgo = Math.max(4, left / (0.85 * aMax), want), r = rk.r, g = PLANET.mu / (r * r) - vh * vh / r;
+    const av = Math.max(-0.5 * aMax, Math.min(aMax * 0.9, 6 * dh / (tgo * tgo) - 4 * vs / tgo + g)), ah = Math.min(Math.sqrt(Math.max(0, aMax * aMax - av * av)), Math.max(0.3, left / tgo));
+    rk.fwd = limitAoa(V.toward(rk.fwd, aim(Math.atan2(ah, av)), 0.06));
+    rk.throttle = this.cut ? 0 : Math.min(maxQ, Math.max(0.12, Math.min(1, Math.hypot(ah, av) / aMax)));
+    if (ob && (ob.pe > this.peTarget || (ob.pe > PLANET.atm + 3000 && ob.ap > this.targetAp * 1.15))) { rk.throttle = 0; this.phase = 'done'; }
+  }
+  // 정해진 속도에 이르면 아랫단 엔진을 끄고(연소 종료) 1초 뒤 분리
+  sequence(rk, ob) {
+    if (rk.hot) return;
+    const seq = rk.seq || { v: [] };
+    if (this.cut) { if (rk.t - this.cut >= 1) { this.cut = 0; rk.stage(); } return; }
+    if (rk.active.boosters.some(b => b.attached)) return;
+    const hT = (this.targetAp + this.peTarget) / 2, left = Math.sqrt(PLANET.mu / (PLANET.R + hT)) - rk.horizSpeed, v = seq.v[rk.stageNo], et = seq.left && rk.stageNo === 0 && left < seq.left;
+    const enough = rk.dvAbove > left * 1.2 + 60, late = rk.fairing === 'on' && rk.stageNo > 0;   // 2단은 페어링을 벗긴 뒤에 분리
+    if (rk.stageFuelFrac === 0 || et || (v && rk.speed > v && enough && !late)) {
+      if (seq.hot) { rk.stage(); return; }
+      this.cut = rk.t; rk.throttle = 0; if (!rk.active.meco) rk.log(et ? '주 엔진 정지(MECO)' : (rk.stageNo + 1 + (seq.no || 0)) + (rk.active.reserve ? '단 엔진 정지(MECO)' : '단 연소 종료'));
+    }
   }
 }
 
 // 예제 설계 (3D)
 // 실제 로켓을 닮은 예제 (1/16 크기 지구에 맞춰 크기·힘은 줄이고, 단 구성·엔진 수·모양은 실제처럼)
+const LIQUID_BOOSTER = id => ['cone', 'core'].includes(PARTS[id].look);
+// 실제 발사 순서. lead: 이륙 몇 초 전에 점화하는지, v: 단을 떼는 속도(1/16 지구에 맞춰 줄인 값), hot: 핫 스테이징 설명, no: 단 번호 더하기(소유즈는 부스터가 1단)
+// 누리호: 「누리호 2차 발사 프레스킷」 15~16쪽 / 새턴 5: NASA SP-4029 아폴로 11호 / 소유즈·팰컨 헤비·왕복선: Spaceflight Now 발사 시간표
+export const SEQUENCES = {
+  nuri: { lead: 4, gap: 2, fairAlt: 50000, v: [1120, 1500], fair: 'stage',
+    ign: '1단 엔진 4기 점화! 지상고정장치가 붙잡은 채 추력을 키워요.', full: '1단 추력 300톤 도달! 지상고정장치 해제 명령',
+    sep: ['실제 누리호는 이륙 127초 뒤, 고도 59 km에서 1단을 분리해요.', '실제 누리호는 이륙 274초 뒤, 고도 258 km에서 2단을 분리해요.'],
+    fairFact: '실제 누리호는 1단 분리 다음, 이륙 233초 뒤 고도 191 km에서 페어링을 벗겨요.',
+    list: [['약 4초 전', '1단 엔진 점화, 추력 300톤이 되면 고정장치 해제'], ['0초', '이륙, 엄빌리칼 분리'], ['127초', '1단 분리 (59 km)'], ['233초', '페어링 분리 (191 km)'], ['274초', '2단 분리 (258 km), 3단으로 가속'], ['897초', '위성 분리 (700 km)']] },
+  soyuz: { lead: 5, no: 1, v: [1450], fair: 'boosters',
+    ign: '부스터 4개와 가운데 단을 땅에서 함께 점화!', full: '추력 충분! 곧 받침 팔이 벌어져요.', craft: true,
+    boost: '실제 소유즈는 이륙 약 1분 57초 뒤 부스터 4개를 한꺼번에 분리해요.', sep: ['실제 소유즈는 이륙 약 4분 47초 뒤에 가운데 단을 떼어요.'],
+    hot: '윗단 엔진을 먼저 켜면 연료가 뜨지 않고 바닥에 모여 있어 안정하게 이어서 날 수 있어요.',
+    list: [['이륙 전', '부스터 4개와 가운데 단 동시 점화'], ['약 1분 57초', '부스터 4개 분리'], ['약 2분 40초', '탈출 타워·덮개 분리'], ['약 4분 46초', '3단 점화 직후 가운데 단 분리'], ['약 8분 45초', '3단에서 우주선 분리']] },
+  saturn: { lead: 9, gap: 1, v: [0, 1600], fair: 'stage',
+    ign: '점화 순서 시작! F-1 엔진 5개가 차례로 켜져요.', full: '엔진 5개 모두 추력 정상!', craft: true,
+    sep: ['아폴로 11호는 이륙 2분 42초 뒤 1단을 분리했어요.', '아폴로 11호는 이륙 9분 9초 뒤 2단을 분리하고 3단을 켰어요.'],
+    list: [['8.9초 전', '점화 순서 시작'], ['0초', '이륙'], ['2분 42초', '1단 분리, 2단 점화'], ['3분 12초', '비상 탈출 타워 분리'], ['9분 9초', '2단 분리, 3단 점화'], ['11분 39초', '3단 정지, 지구 궤도 진입']] },
+  shuttle: { lead: 6.6, gap: 3, left: 70, v: [],
+    ign: '주 엔진 3개 점화! 고체 부스터는 한 번 켜면 끌 수 없어서 이륙 순간에 켜요.', rel: '고체 부스터 점화! 고정 볼트 해제',
+    boost: '실제 우주왕복선은 이륙 약 2분 4초 뒤 고체 부스터를 분리했어요.', sep: ['실제 우주왕복선은 이륙 약 8분 24초 뒤 주 엔진을 끄고 곧바로 외부 탱크를 떼었어요.'],
+    list: [['약 6.6초 전', '주 엔진 3개 점화'], ['0초', '고체 부스터 점화, 이륙'], ['약 2분 4초', '고체 부스터 분리'], ['약 8분 24초', '주 엔진 정지'], ['바로 뒤', '외부 탱크 분리'], ['그 뒤', 'OMS 엔진으로 궤도 완성']] },
+  n1: { lead: 5, v: [900, 1450], fair: 'stage',
+    craft: true, turn: 20000,
+    ign: '1단 엔진 30개 점화!',
+    hot: 'N1은 단 사이가 뚫린 뼈대라서 윗단 불꽃이 옆으로 빠져나갈 수 있었어요.',
+    list: [['이륙 전', '1단 엔진 30개 점화'], ['계획', '1단 연소(약 125초) 뒤 2단 점화·1단 분리 (핫 스테이징)'], ['계획', '2단 연소(약 120초) 뒤 3단 점화·2단 분리'], ['실제', '4번 모두 1단에서 실패해 그다음 순서는 해 보지 못했어요']] },
+  f9: { lead: 3, gap: 3, v: [780], fair: 'stage',
+    ign: '멀린 엔진 9개 점화!', full: '추력 정상! 고정장치 해제 준비',
+    sep: ['실제 팰컨 9은 1단 엔진을 끄고 약 3초 뒤에 단을 분리해요.'], fairFact: '페어링은 2단이 타기 시작한 뒤, 공기가 옅어지면 벗겨요.',
+    list: [['약 3초 전', '1단 엔진 9개 점화'], ['0초', '이륙'], ['약 2분 40초', '1단 엔진 정지(MECO)'], ['약 3초 뒤', '1단 분리, 이어서 2단 점화'], ['그 뒤', '페어링 분리, 1단은 돌아와 착륙'], ['약 9분 35초', '2단 정지, 궤도 진입']] },
+  fh: { lead: 5, gap: 3, coreLow: 0.5, v: [1150], fair: 'stage',
+    ign: '측면 부스터 먼저, 이어서 가운데 코어까지 엔진 27개 점화!', full: '추력 정상! 고정장치 해제 준비',
+    boost: '실제 팰컨 헤비는 이륙 약 2분 28초 뒤 측면 부스터를 분리해요.', sep: ['실제 팰컨 헤비는 이륙 약 3분 59초 뒤 가운데 코어를 분리해요.'], fairFact: '실제로는 이륙 약 4분 22초 뒤에 벗겨요.',
+    list: [['5초 전', '측면 부스터 점화'], ['3초 전', '가운데 코어 점화'], ['약 2분 28초', '측면 부스터 분리, 돌아와 착륙'], ['약 3분 59초', '가운데 코어 분리, 2단 점화'], ['약 4분 22초', '페어링 분리']] },
+  starship: { lead: 3, v: [780],
+    turn: 18000,
+    ign: '랩터 엔진 33개 점화!',
+    hot: '슈퍼 헤비는 엔진을 3개만 남기고 끈 뒤, 붙어 있는 채로 스타십 엔진 6개를 켜요.', sep: ['실제 스타십은 이륙 약 2분 30초 뒤에 분리해요. 슈퍼 헤비는 방향을 돌려 돌아와요.'],
+    list: [['이륙 직전', '랩터 33개 점화'], ['약 2분 30초', '슈퍼 헤비 엔진 3개만 남김'], ['바로 뒤', '스타십 6개 점화 후 분리 (핫 스테이징)'], ['그 뒤', '슈퍼 헤비는 돌아오고 스타십은 계속 가속']] },
+};
 export const REAL_ROCKETS = [
-  { key: "nuri", name: "누리호", design: {"stack": ["fairing", "satObs", "dec", "tankM", "engV", "dec", "tankL@13", "engL", "dec", "tankXL@13", "tankL@13", "engLx4"], "radial": [{"at": 11, "id": "fin", "n": 4}], "livery": {"body": "#f3f4f6", "accent": "#1b1d22", "flag": "KR"}, "flame": "kerosene"}, facts: {"country": "대한민국", "first": "2021년 (2022년 첫 성공)", "height": "47.2 m", "stages": "3단", "engines": "1단 75톤 엔진 4개 묶음 · 2단 1개 · 3단 7톤 1개"}, story: "우리 기술로 만든 첫 우주발사체예요. 1단은 75톤급 엔진 4개를 한 몸처럼 움직이게 묶었어요(클러스터링). 나로우주센터 제2발사대에서 발사해요." },
-  { key: "soyuz", name: "소유즈", design: {"stack": ["les", "chute", "pod", "shield", "tankS", "engV", "decTruss", "tankM", "engL", "decTruss", "tankXL", "tankL", "engSx4"], "radial": [{"at": 10, "id": "boosterCone", "n": 4}, {"at": 12, "id": "fin", "n": 4}], "livery": {"body": "#c3c8bb", "accent": "#e06a2c", "flag": "NONE"}, "flame": "kerosene"}, facts: {"country": "소련·러시아", "first": "1966년", "height": "약 46 m", "stages": "부스터 4개 + 2단 + 3단", "engines": "부스터·중심 단 모두 4개 노즐"}, story: "역사상 가장 많이 발사된 로켓 계열(R-7)이에요. 지금도 우주비행사를 실어 날라요. 부스터 4개가 떨어지며 십자가처럼 퍼지는 모습을 '코롤료프 십자가'라고 불러요." },
-  { key: "saturn", name: "새턴 5", design: {"stack": ["les", "chute", "pod", "shield", "tankS", "engV", "dec", "tankL@13", "engV", "dec", "tankL@20", "engLx5", "dec", "tankXL@20", "engLx5"], "radial": [{"at": 14, "id": "fin", "n": 4}], "livery": {"body": "#f4f4f2", "accent": "#151515", "flag": "US"}, "flame": "kerosene"}, facts: {"country": "미국 (NASA)", "first": "1967년", "height": "110.6 m", "stages": "3단", "engines": "1단 F-1 엔진 5개 · 2단 J-2 5개 · 3단 J-2 1개"}, story: "아폴로 11호(1969)를 달로 보낸 로켓이에요. 13번 발사되는 동안 우주비행사를 한 번도 잃지 않았어요. 맨 위의 뾰족한 탑은 비상 탈출 타워예요." },
-  { key: "shuttle", name: "우주왕복선", design: {"stack": ["orbiter", "omsTank", "oms", "decET", "etTank", "ssme"], "radial": [{"at": 4, "id": "srbShuttle", "n": 2, "rot": -0.785}], "livery": {"body": "#f4f4f2", "accent": "#151515", "flag": "US"}, "flame": "hydrogen"}, facts: {"country": "미국 (NASA)", "first": "1981년 (컬럼비아호)", "height": "56 m", "stages": "고체 부스터 2개 + 외부 탱크 + 궤도선", "engines": "궤도선 주 엔진 3개 · 궤도 조종 엔진 2개"}, story: "날개 달린 우주선이 비행기처럼 활주로에 내려와 다시 쓰는 최초의 재사용 우주선이에요. 1981~2011년 135번 날았고, 국제우주정거장을 짓는 부품을 30번 넘게 실어 날랐어요. 고체 부스터는 낙하산으로 바다에 내려 건져서 다시 썼어요." },
-  { key: "n1", name: "N1", design: {"stack": ["les", "chute", "pod", "shield", "tankS", "engS", "decTruss", "tankM@13-10", "engVx4", "decTruss", "tankL@16-13", "engVx7", "decTruss", "tankXL@20-16", "engSx30"], "radial": [{"at": 14, "id": "fin", "n": 4}], "livery": {"body": "#e6e3da", "accent": "#2b2b2b", "flag": "NONE"}, "flame": "kerosene"}, facts: {"country": "소련", "first": "1969년 (시험 4번)", "height": "105 m", "stages": "4단 + 달 착륙선", "engines": "1단 NK-15 엔진 30개"}, story: "소련이 달에 가려고 만든 거대한 로켓이에요. 1단 엔진 30개를 함께 맞추기가 너무 어려워 4번 모두 실패했어요. 엔진을 많이 묶을수록 제어가 어렵다는 교훈을 남겼어요." },
-  { key: "f9", name: "팰컨 9", design: {"stack": ["fairing", "satCom", "dec", "tankL", "engS", "dec", "tankXL", "tankL", "engSx9"], "radial": [{"at": 6, "id": "gridFin", "n": 4}, {"at": 7, "id": "legs", "n": 4}], "livery": {"body": "#f5f6f7", "accent": "#141518", "flag": "US"}, "flame": "kerosene"}, facts: {"country": "미국 (스페이스X)", "first": "2010년", "height": "약 70 m", "stages": "2단", "engines": "1단 멀린 엔진 9개 · 2단 1개"}, story: "1단이 다시 돌아와 착륙해서 수십 번이나 다시 써요(2015년 첫 착륙). 격자 날개로 방향을 잡고 착륙 다리를 펴고 내려와요." },
-  { key: "fh", name: "팰컨 헤비", design: {"stack": ["fairing", "satCom", "dec", "tankL", "engS", "dec", "tankXL", "tankL", "engSx9"], "radial": [{"at": 6, "id": "boosterCore", "n": 2, "rot": 0.785}, {"at": 6, "id": "gridFin", "n": 4}, {"at": 7, "id": "legs", "n": 4}], "livery": {"body": "#f5f6f7", "accent": "#141518", "flag": "US"}, "flame": "kerosene"}, facts: {"country": "미국 (스페이스X)", "first": "2018년", "height": "약 70 m", "stages": "1단 코어 3개 + 2단", "engines": "코어마다 멀린 9개, 모두 27개"}, story: "팰컨 9 1단 세 개를 나란히 묶은 로켓이에요. 양옆 부스터 2개가 동시에 돌아와 나란히 착륙하는 장면으로 유명해요. 가운데 코어는 더 빠르고 멀리 날아가서 착륙이 훨씬 어려워요." },
-  { key: "starship", name: "스타십", design: {"stack": ["ssNose", "tankL@16", "engLx3", "decTruss", "tankXL@16", "tankL@16", "engSx33"], "radial": [{"at": 1, "id": "flap", "n": 2}, {"at": 4, "id": "gridFin", "n": 4}], "livery": {"body": "#b8bdc4", "accent": "#18191b", "flag": "NONE", "finish": "steel"}, "flame": "methane"}, facts: {"country": "미국 (스페이스X)", "first": "2023년 (시험 비행)", "height": "약 120 m", "stages": "2단 (슈퍼 헤비 + 스타십)", "engines": "슈퍼 헤비 랩터 33개 · 스타십 6개"}, story: "지금까지 만든 로켓 중 가장 크고 힘이 세요. 스테인리스강으로 만들고 두 단 모두 다시 쓰는 것이 목표예요. 2024년에는 돌아오는 슈퍼 헤비를 발사탑의 '젓가락' 팔로 붙잡았어요." },
+  { key: "nuri", name: "누리호", design: {"stack": ["nuFair","satObs","nuD4","nuS3","nuE3","nuD3","nuS2","nuE2","nuD2","nuS1","nuE1"], "radial": [{"at":10,"id":"gimbal","n":4}], "livery": {"body": "#f3f4f6", "accent": "#1b1d22", "flag": "KR"}, "flame": "kerosene"}, facts: {"country": "대한민국", "first": "2021년 (2022년 첫 성공)", "height": "47.2 m (최대 지름 3.5 m, 200톤)", "stages": "1단 21.6 m · 2단 13.6 m · 3단 3.5 m · 페어링 7.0 m", "engines": "1단 75톤급 4기 묶음(300톤) · 2단 75톤급 1기 · 3단 7톤급 1기, 모두 액체산소·케로신"}, story: "우리 기술로 만든 첫 우주발사체예요. 1단은 75톤급 엔진 4개를 한 몸처럼 움직이게 묶었어요(클러스터링). 무게 1.5톤의 실용위성을 고도 600~800 km 궤도에 올릴 수 있어요. 나로우주센터 제2발사대에서 발사해요." },
+  { key: "soyuz", name: "소유즈", design: {"stack": ["soLes","chute","pod","shield","tankS","engV","soD3","soS3","soE3","soD2","soS2","soE2"], "radial": [{"at":11,"id":"soB","n":4},{"at":11,"id":"gimbal","n":4}], "livery": {"body": "#c3c8bb", "accent": "#e06a2c", "flag": "NONE"}, "flame": "kerosene"}, facts: {"country": "소련·러시아", "first": "1966년", "height": "약 46 m", "stages": "부스터 4개 + 2단 + 3단", "engines": "부스터·중심 단 모두 4개 노즐"}, story: "역사상 가장 많이 발사된 로켓 계열(R-7)이에요. 지금도 우주비행사를 실어 날라요. 부스터 4개가 떨어지며 십자가처럼 퍼지는 모습을 '코롤료프 십자가'라고 불러요." },
+  { key: "saturn", name: "새턴 5", design: {"stack": ["saLes","saChute","saPod","saShield","saSM","saEsm","saSLA","saS3","saE3","saD2","saS2","saE2","saD1","saS1","saE1"], "radial": [{"at":14,"id":"saFin","n":4}], "livery": {"body": "#f4f4f2", "accent": "#151515", "flag": "US"}, "flame": "kerosene"}, facts: {"country": "미국 (NASA)", "first": "1967년", "height": "110.6 m", "stages": "3단", "engines": "1단 F-1 엔진 5개 · 2단 J-2 5개 · 3단 J-2 1개"}, story: "아폴로 11호(1969)를 달로 보낸 로켓이에요. 13번 발사되는 동안 우주비행사를 한 번도 잃지 않았어요. 맨 위의 뾰족한 탑은 비상 탈출 타워예요." },
+  { key: "shuttle", name: "우주왕복선", design: {"stack": ["orbiter","omsTank","oms","decET","stsET","stsME"], "radial": [{"at":4,"id":"stsSRB","n":2,"rot":-0.785}], "livery": {"body": "#f4f4f2", "accent": "#151515", "flag": "US"}, "flame": "hydrogen"}, facts: {"country": "미국 (NASA)", "first": "1981년 (컬럼비아호)", "height": "56 m", "stages": "고체 부스터 2개 + 외부 탱크 + 궤도선", "engines": "궤도선 주 엔진 3개 · 궤도 조종 엔진 2개"}, story: "날개 달린 우주선이 비행기처럼 활주로에 내려와 다시 쓰는 최초의 재사용 우주선이에요. 1981~2011년 135번 날았고, 국제우주정거장을 짓는 부품을 30번 넘게 실어 날랐어요. 고체 부스터는 낙하산으로 바다에 내려 건져서 다시 썼어요." },
+  { key: "n1", name: "N1", design: {"stack": ["n1Les","chute","pod","shield","n1Tank","engS","n1D4","n1S3","n1E3","n1D3","n1S2","n1E2","n1D2","n1S1","n1E1"], "radial": [{"at":14,"id":"n1Fin","n":4}], "livery": {"body": "#e6e3da", "accent": "#2b2b2b", "flag": "NONE"}, "flame": "kerosene"}, facts: {"country": "소련", "first": "1969년 (시험 4번)", "height": "105 m", "stages": "4단 + 달 착륙선", "engines": "1단 NK-15 엔진 30개"}, story: "소련이 달에 가려고 만든 거대한 로켓이에요. 1단 엔진 30개를 함께 맞추기가 너무 어려워 4번 모두 실패했어요. 엔진을 많이 묶을수록 제어가 어렵다는 교훈을 남겼어요." },
+  { key: "f9", name: "팰컨 9", design: {"stack": ["f9Fair","satCom","f9Pay","f9S2","f9E2","f9D","f9S1","f9E1"], "radial": [{"at":5,"id":"f9Grid","n":4},{"at":7,"id":"f9Leg","n":4}], "livery": {"body": "#f5f6f7", "accent": "#141518", "flag": "US"}, "flame": "kerosene"}, facts: {"country": "미국 (스페이스X)", "first": "2010년", "height": "약 70 m", "stages": "2단", "engines": "1단 멀린 엔진 9개 · 2단 1개"}, story: "1단이 다시 돌아와 착륙해서 수십 번이나 다시 써요(2015년 첫 착륙). 격자 날개로 방향을 잡고 착륙 다리를 펴고 내려와요." },
+  { key: "fh", name: "팰컨 헤비", design: {"stack": ["f9Fair","satCom","f9Pay","f9S2","f9E2","f9D","f9S1","f9E1"], "radial": [{"at":7,"id":"fhB","n":2,"rot":0.785},{"at":5,"id":"f9Grid","n":4},{"at":7,"id":"f9Leg","n":4}], "livery": {"body": "#f5f6f7", "accent": "#141518", "flag": "US"}, "flame": "kerosene"}, facts: {"country": "미국 (스페이스X)", "first": "2018년", "height": "약 70 m", "stages": "1단 코어 3개 + 2단", "engines": "코어마다 멀린 9개, 모두 27개"}, story: "팰컨 9 1단 세 개를 나란히 묶은 로켓이에요. 양옆 부스터 2개가 동시에 돌아와 나란히 착륙하는 장면으로 유명해요. 가운데 코어는 더 빠르고 멀리 날아가서 착륙이 훨씬 어려워요." },
+  { key: "starship", name: "스타십", design: {"stack": ["ssTop","ssS2","ssE2","ssD","ssS1","ssE1"], "radial": [{"at":1,"id":"ssFlap","n":2},{"at":4,"id":"ssGrid","n":4}], "livery": {"body": "#b8bdc4", "accent": "#18191b", "flag": "NONE", "finish": "steel"}, "flame": "methane"}, facts: {"country": "미국 (스페이스X)", "first": "2023년 (시험 비행)", "height": "약 120 m", "stages": "2단 (슈퍼 헤비 + 스타십)", "engines": "슈퍼 헤비 랩터 33개 · 스타십 6개"}, story: "지금까지 만든 로켓 중 가장 크고 힘이 세요. 스테인리스강으로 만들고 두 단 모두 다시 쓰는 것이 목표예요. 2024년에는 돌아오는 슈퍼 헤비를 발사탑의 '젓가락' 팔로 붙잡았어요." },
 ];
 const L = (body, accent, flag) => ({ body, accent, flag });
 export const EXAMPLES3D = [
