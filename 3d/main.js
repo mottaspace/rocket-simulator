@@ -481,7 +481,7 @@ function fmtClock(sec) {
 }
 $('followBtn').onclick = () => {
   const ls = rk.debris.filter(d => d.lander);
-  const i = follow && !follow.iss ? ls.indexOf(follow) : ls.length, nx = ls[i + 1] || null;
+  const i = !follow ? -1 : follow.iss ? ls.length : ls.indexOf(follow), nx = ls[i + 1] || null;
   follow = nx; $('followBtn').classList.toggle('on', !!follow);
   if (follow) { map = false; $('mapBtn').classList.remove('on'); toast('🛬 ' + follow.name + ' 따라가기 (한 번 더 누르면 다음 부스터 / 로켓으로)', false, 1800); }
 };
