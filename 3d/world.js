@@ -144,7 +144,7 @@ void main(){
 
 function planetMaterial(baked) {
   return new THREE.ShaderMaterial({
-    uniforms: { uSun: { value: SUN_DIR.clone() }, uSurf: { value: baked.surf.texture }, uCloud: { value: baked.cloud.texture }, uRim: { value: 1 }, uHaze: { value: 0 }, uHazeDist: { value: 60000 }, uHazeColor: { value: new THREE.Color() } },
+    uniforms: { uSun: { value: SUN_DIR }, uSurf: { value: baked.surf.texture }, uCloud: { value: baked.cloud.texture }, uRim: { value: 1 }, uHaze: { value: 0 }, uHazeDist: { value: 60000 }, uHazeColor: { value: new THREE.Color() } },
     vertexShader: `${LOGV}
 varying vec3 vN; varying vec3 vW;
 void main(){ vN = normalize(position); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w;
@@ -183,7 +183,7 @@ void main(){
 
 function cloudMaterial(baked) {
   return new THREE.ShaderMaterial({
-    uniforms: { uSun: { value: SUN_DIR.clone() }, uCloud: { value: baked.cloud.texture }, uTime: { value: 0 }, uHaze: { value: 0 }, uHazeDist: { value: 60000 }, uHazeColor: { value: new THREE.Color() }, uShell: { value: 1 }, uCover: { value: 1 } },
+    uniforms: { uSun: { value: SUN_DIR }, uCloud: { value: baked.cloud.texture }, uTime: { value: 0 }, uHaze: { value: 0 }, uHazeDist: { value: 60000 }, uHazeColor: { value: new THREE.Color() }, uShell: { value: 1 }, uCover: { value: 1 } },
     vertexShader: `${LOGV}
 varying vec3 vN; varying vec3 vW;
 void main(){ vN = normalize(position); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w;
@@ -216,7 +216,7 @@ void main(){
 
 function skyMaterial() {
   return new THREE.ShaderMaterial({
-    uniforms: { uSun: { value: SUN_DIR.clone() }, uUp: { value: new THREE.Vector3(0, 1, 0) }, uAlt: { value: 0 }, uDip: { value: 0 }, uFlash: { value: 0 }, uGloom: { value: 0 } },
+    uniforms: { uSun: { value: SUN_DIR }, uUp: { value: new THREE.Vector3(0, 1, 0) }, uAlt: { value: 0 }, uDip: { value: 0 }, uFlash: { value: 0 }, uGloom: { value: 0 } },
     vertexShader: `varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }`,
     fragmentShader: `uniform vec3 uSun; uniform vec3 uUp; uniform float uAlt; uniform float uDip; uniform float uFlash; uniform float uGloom; varying vec3 vD;
 void main(){
@@ -229,12 +229,19 @@ void main(){
   vec3 col = mix(zenith, horizonC, pow(1.0 - clamp(e, 0.0, 1.0), 5.0));
   col = mix(col, vec3(0.30, 0.36, 0.42), (1.0 - smoothstep(-0.12, 0.0, e)));
   col += vec3(1.0, 0.78, 0.5) * pow(mu, 10.0) * 0.45;      // 해 주변 산란
-  col *= 1.0 * smoothstep(-0.25, 0.2, sunUp);
+  float daylight = smoothstep(-0.25, 0.2, sunUp);
+  // 노을: 해가 낮을수록 해 쪽 지평선이 붉어짐
+  float dusk = (1.0 - smoothstep(0.08, 0.38, sunUp)) * smoothstep(-0.28, -0.02, sunUp);
+  float low = pow(1.0 - clamp(e, 0.0, 1.0), 4.0), side = 0.5 + 0.5 * dot(d, normalize(uSun - uUp * sunUp + 1e-5));
+  col = mix(col, vec3(1.15, 0.42, 0.13), dusk * low * side * side * 0.85);
+  col = mix(col, vec3(0.42, 0.24, 0.36), dusk * low * (1.0 - side) * 0.5);
+  col *= daylight;
+  col += vec3(0.0035, 0.006, 0.014) * (1.0 + 1.6 * low) * (1.0 - daylight);     // 달 없는 밤하늘의 희미한 빛
   vec3 space = vec3(0.0);
   col = mix(space, col, pow(dens, 0.55));
   float glow = (1.0 - smoothstep(0.0, 0.012, abs(e))) * (1.0 - dens) * smoothstep(0.0, 0.3, 1.0 - dens) * 0.9;
   col += vec3(0.25, 0.5, 1.0) * glow * max(sunUp + 0.3, 0.0);   // 우주에서 본 대기 띠
-  col = mix(col, vec3(0.32, 0.34, 0.38) * 0.6, uGloom);                   // 흐린 날·뇌우
+  col = mix(col, vec3(0.32, 0.34, 0.38) * 0.6 * max(daylight, 0.025), uGloom);                   // 흐린 날·뇌우
   col += vec3(1.0, 0.95, 0.88) * smoothstep(0.99955, 0.99985, mu) * 40.0 * (1.0 - uGloom); // 태양 원반
   col += vec3(0.8, 0.85, 1.0) * uFlash;
   gl_FragColor = vec4(col, 1.0);
@@ -246,7 +253,7 @@ void main(){
 
 function atmosMaterial() {
   return new THREE.ShaderMaterial({
-    uniforms: { uSun: { value: SUN_DIR.clone() }, uAlpha: { value: 1 } },
+    uniforms: { uSun: { value: SUN_DIR }, uAlpha: { value: 1 } },
     vertexShader: `${LOGV}
 varying vec3 vN; varying vec3 vW;
 void main(){ vN = normalize(position); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w;
@@ -312,20 +319,25 @@ function cloudPuffTexture() {
 }
 
 const particleShader = {
-  uniforms: { uScale: { value: 500 }, uMax: { value: 64 }, uColor: { value: new THREE.Color(0.85, 0.85, 0.88) }, uLight: { value: 1 } },
+  uniforms: { uScale: { value: 500 }, uMax: { value: 64 }, uColor: { value: new THREE.Color(0.85, 0.85, 0.88) }, uLight: { value: 1 }, uFire: { value: new THREE.Color(0, 0, 0) }, uFireP: { value: new THREE.Vector3() } },
   vertexShader: `${LOGV}
-attribute float aSize; attribute float aAlpha; varying float vA;
-uniform float uScale; uniform float uMax;
-void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = min(uMax, aSize * uScale / max(0.1, -mv.z)); gl_Position = projectionMatrix * mv; vA = aAlpha;
+attribute float aSize; attribute float aAlpha; attribute vec3 aVel; varying float vA; varying vec3 vFire; varying vec3 vStreak;
+uniform float uScale; uniform float uMax; uniform vec3 uFire; uniform vec3 uFireP;
+void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vec2 mo = (mv - modelViewMatrix * vec4(position - aVel / 48.0, 1.0)).xy; float ml = length(mo);   // 셔터(1/48초) 동안 움직인 거리
+  float st = 1.0 + min(1.4, ml / max(0.5, aSize * 0.5)); vStreak = vec3(ml > 1e-4 ? mo / ml : vec2(1.0, 0.0), st);
+  vec3 fd = position - uFireP; vFire = uFire * (1.0 / (1.0 + dot(fd, fd) / 260.0));
+  gl_PointSize = min(uMax * st, aSize * st * uScale / max(0.1, -mv.z)); gl_Position = projectionMatrix * mv; vA = aAlpha / sqrt(st);
 #include <logdepthbuf_vertex>
 }`,
   fragmentShader: `${LOGF}
-uniform vec3 uColor; uniform float uLight; varying float vA;
+uniform vec3 uColor; uniform float uLight; varying float vA; varying vec3 vFire; varying vec3 vStreak;
 void main(){
 #include <logdepthbuf_fragment>
-  vec2 q = gl_PointCoord - 0.5; float d = length(q); if (d > 0.5) discard;
+  vec2 q = gl_PointCoord - 0.5, dir = vec2(vStreak.x, -vStreak.y);
+  float d = length(vec2(dot(q, dir), dot(q, vec2(-dir.y, dir.x)) * vStreak.z)); if (d > 0.5) discard;
   float s = 0.75 + 0.25 * (0.5 - q.y);
-  gl_FragColor = vec4(uColor * uLight * s, vA * (1.0 - smoothstep(0.15, 0.5, d)));
+  gl_FragColor = vec4(uColor * (uLight * s + vFire), vA * (1.0 - smoothstep(0.15, 0.5, d)));
   ${OUT}
 }`,
 };
@@ -506,8 +518,9 @@ export class World {
     pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3).setUsage(THREE.DynamicDrawUsage));
     pg.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(N), 1).setUsage(THREE.DynamicDrawUsage));
     pg.setAttribute('aAlpha', new THREE.BufferAttribute(new Float32Array(N), 1).setUsage(THREE.DynamicDrawUsage));
+    pg.setAttribute('aVel', new THREE.BufferAttribute(new Float32Array(N * 3), 3).setUsage(THREE.DynamicDrawUsage));
     this.particles = new THREE.Points(pg, new THREE.ShaderMaterial({ ...particleShader, uniforms: THREE.UniformsUtils.clone(particleShader.uniforms), transparent: true, depthWrite: false }));
-    this.particles.frustumCulled = false;
+    this.particles.frustumCulled = false; this.particles.renderOrder = 4.5;   // 지면·구름 다음, 불꽃 앞
     this.scene.add(this.particles);
   }
 
@@ -624,7 +637,9 @@ export class World {
         this.pMax[k] = this.pLife[k] = 3 + Math.random() * 4;
       } else {
         const sp = 25 + Math.random() * 20;
-        for (let a = 0; a < 3; a++) { this.pWorld[k * 3 + a] = pos[a] - fwd[a] * 1.5; this.pVel[k * 3 + a] = vel[a] * 0.9 - fwd[a] * sp + rnd() * 0.5 * sp; }
+        // 이번 프레임 사이 아무 때나 뿜어진 것으로 계산 (프레임이 길어도 로켓 앞에 생기거나 띄엄띄엄 끊기지 않게)
+        const fd = this.frameDt || 0, u = Math.random();
+        for (let a = 0; a < 3; a++) { const pv = vel[a] * 0.9 - fwd[a] * sp + rnd() * 0.5 * sp; this.pVel[k * 3 + a] = pv; this.pWorld[k * 3 + a] = pos[a] - fwd[a] * 1.5 - vel[a] * u * fd + pv * (u - 1) * fd; }
         this.pMax[k] = this.pLife[k] = 2.5 + Math.random() * 3;
       }
     }
@@ -643,11 +658,12 @@ export class World {
     su.uAlt.value = mapMode ? 1e7 : Math.max(0, camAlt);
     su.uDip.value = mapMode ? 0 : Math.acos(Math.min(1, PLANET.R / (PLANET.R + Math.max(0, camAlt))));
     this.stars.position.copy(camera.position);
-    this.stars.material.opacity = mapMode ? 1 : Math.max(0, Math.min(1, (camAlt - 12000) / 22000));
+    const sunUp = SUN_DIR.dot(new THREE.Vector3(up[0], up[1], up[2]));
+    const nightK = Math.max(0, Math.min(1, (-0.06 - sunUp) / 0.2)) * (1 - Math.min(0.92, ((this.weather || {}).clouds || 0) * 0.9) * Math.max(0, 1 - camAlt / 9000));
+    this.stars.material.opacity = mapMode ? 1 : Math.max(nightK * 0.9, Math.max(0, Math.min(1, (camAlt - 12000) / 22000)));
 
     // 공기 원근(멀리 있는 땅·구름이 하늘색으로 흐려짐)
     const dens = Math.exp(-Math.max(0, camAlt) / 9000);
-    const sunUp = SUN_DIR.dot(new THREE.Vector3(up[0], up[1], up[2]));
     const haze = hazeColor(camAlt, sunUp, this.hazeC || (this.hazeC = new THREE.Color()));
     for (const m of [this.planet.material, this.cloudShell.material]) {
       m.uniforms.uHaze.value = mapMode ? 0 : Math.min(0.95, dens * 1.1);
@@ -667,7 +683,8 @@ export class World {
     if (this.clouds) {
       this.clouds.visible = !mapMode && camAlt < 40000;
       const cu = this.clouds.material.uniforms;
-      cu.uLight.value = (0.25 + 1.35 * Math.max(0, Math.min(1, (sunUp + 0.1) / 0.5))) * (w.key === 'storm' ? 0.55 : w.clouds > 0.6 ? 0.85 : 1) * (1 + (this.flash || 0) * 2);
+      cu.uLight.value = (0.035 + 1.565 * Math.max(0, Math.min(1, (sunUp + 0.1) / 0.5))) * (w.key === 'storm' ? 0.55 : w.clouds > 0.6 ? 0.85 : 1) * (1 + (this.flash || 0) * 2);
+      const dk = Math.max(0, Math.min(1, (0.35 - sunUp) / 0.25)) * Math.max(0, Math.min(1, (sunUp + 0.25) / 0.2)); cu.uTop.value.setRGB(1, 1 - 0.3 * dk, 1 - 0.46 * dk);   // 노을에 물든 구름
       cu.uHazeColor.value.copy(haze); cu.uHaze.value = Math.min(0.9, dens);
       // 카메라·로켓이 구름 조각 안에 있는지 (하얗게 흐려지는 정도)
       const cam = V.sub(V.add(camWorld, [0, 0, 0]), PAD), rk = V.sub(origin, PAD);
@@ -714,19 +731,20 @@ export class World {
 
     // 연기
     const N = this.tier.particles, P = this.particles.geometry.attributes;
-    const pa = P.position.array, sa = P.aSize.array, aa = P.aAlpha.array, drag = Math.exp(-dt * 1.1);
+    const pa = P.position.array, sa = P.aSize.array, aa = P.aAlpha.array, va = P.aVel.array, vv = this.viewVel || [0, 0, 0], drag = Math.exp(-dt * 1.1);
     for (let k = 0; k < N; k++) {
       if (this.pLife[k] <= 0) { aa[k] = 0; continue; }
       this.pLife[k] -= dt;
-      for (let a = 0; a < 3; a++) { this.pVel[k * 3 + a] *= drag; this.pWorld[k * 3 + a] += this.pVel[k * 3 + a] * dt; pa[k * 3 + a] = this.pWorld[k * 3 + a] - origin[a]; }
+      for (let a = 0; a < 3; a++) { this.pVel[k * 3 + a] *= drag; this.pWorld[k * 3 + a] += this.pVel[k * 3 + a] * dt; pa[k * 3 + a] = this.pWorld[k * 3 + a] - origin[a]; va[k * 3 + a] = this.pVel[k * 3 + a] - vv[a]; }
       const age = 1 - this.pLife[k] / this.pMax[k];
       sa[k] = 3 + age * 10; aa[k] = Math.max(0, 0.5 * (1 - age) * Math.min(1, age * 6));
     }
-    P.position.needsUpdate = P.aSize.needsUpdate = P.aAlpha.needsUpdate = true;
+    P.aVel.needsUpdate = P.position.needsUpdate = P.aSize.needsUpdate = P.aAlpha.needsUpdate = true;
     const pu = this.particles.material.uniforms;
     pu.uScale.value = viewportH / (2 * Math.tan(camera.fov * Math.PI / 360));
     pu.uMax.value = Math.max(24, viewportH * (this.tier.key === 'high' ? 0.09 : 0.07));
-    pu.uLight.value = 0.25 + 1.6 * Math.max(0, sunUp);
+    pu.uLight.value = 0.05 + 1.92 * Math.max(0, sunUp) + (this.floodK || 0) * 0.16;
+    if (this.fireLight) { pu.uFire.value.copy(this.fireLight.color); pu.uFireP.value.copy(this.fireLight.pos); }
     return { camAlt, dens, haze, inCloud };
   }
 }
@@ -734,5 +752,7 @@ export class World {
 // 지평선 근처 하늘색 (안개·공기 원근용, 선형 색)
 export function hazeColor(alt, sunUp, out) {
   const d = Math.pow(Math.exp(-Math.max(0, alt) / 9000), 0.55), day = 1.0 * Math.max(0, Math.min(1, (sunUp + 0.25) / 0.45));
-  return out.setRGB(0.30 * d * day, 0.47 * d * day, 0.78 * d * day);
+  const dusk = Math.max(0, Math.min(1, (0.35 - sunUp) / 0.25)) * Math.max(0, Math.min(1, (sunUp + 0.25) / 0.25));   // 노을빛 안개
+  const m = (a, b) => (a + (b - a) * dusk * 0.6) * d * day, n = (1 - day) * d;
+  return out.setRGB(m(0.30, 0.62) + 0.007 * n, m(0.47, 0.36) + 0.011 * n, m(0.78, 0.38) + 0.024 * n);
 }

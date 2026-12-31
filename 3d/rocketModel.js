@@ -38,7 +38,20 @@ const catFaceTex = () => canvasTex(256, 128, (c, w, h) => {
   for (const s of [-1, 1]) for (const dy of [-6, 2, 10]) { c.beginPath(); c.moveTo(w * 0.5 + s * 14, h * 0.62 + dy * 0.4); c.lineTo(w * 0.5 + s * 52, h * 0.58 + dy); c.stroke(); }
 });
 
-const S = (o) => new THREE.MeshStandardMaterial(o);
+// 윤곽광(프레넬): 옆으로 비스듬히 보이는 가장자리에 왼쪽은 푸른빛, 오른쪽은 금빛. 밤에 배경과 구분되게 함
+export const RIM = { value: 0 };
+function rimify(m) {
+  m.onBeforeCompile = sh => {
+    sh.uniforms.uRimK = RIM;
+    sh.fragmentShader = 'uniform float uRimK;\n' + sh.fragmentShader.replace('#include <opaque_fragment>', `
+  float rimF = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.2);
+  outgoingLight += uRimK * rimF * (vec3(0.16, 0.42, 1.05) * smoothstep(0.1, 0.9, -normal.x) + vec3(1.0, 0.56, 0.2) * smoothstep(0.1, 0.9, normal.x)) * (0.35 + 0.65 * diffuseColor.rgb);
+#include <opaque_fragment>`);
+  };
+  m.customProgramCacheKey = () => 'rim';
+  return m;
+}
+const S = (o) => rimify(new THREE.MeshStandardMaterial(o));
 const shared = {};
 function mat(key) {
   if (shared[key]) return shared[key];
@@ -268,7 +281,7 @@ function partMesh(id, seg, P, opt, wd) {
     case 'tank': {
       if (p.look === 'et') {
         // 주황색 단열재 외부 탱크: 위가 둥근 탄환 모양
-        const r = RAD * W.b, foam = new THREE.MeshStandardMaterial({ map: panelTex(), color: 0xc8692c, roughness: 0.95 });
+        const r = RAD * W.b, foam = S({ map: panelTex(), color: 0xc8692c, roughness: 0.95 });
         g.add(cyl(r, r, h - 1.8, seg, foam, 0)); g.add(ogive(r, 1.8, seg, foam, h - 1.8));
         g.add(cyl(r + 0.01, r + 0.01, 0.12, seg, foam, h * 0.42));
         break;
@@ -570,6 +583,7 @@ export function makeFlame(kind) {
   const g = new THREE.Group();
   const outer = new THREE.Mesh(flameGeo, m), inner = new THREE.Mesh(flameGeo, m);
   inner.scale.set(0.55, 0.7, 0.55);
+  outer.renderOrder = inner.renderOrder = 5;   // 반투명한 지면·구름보다 나중에 그려야 덮이지 않음
   g.add(outer, inner);
   return g;
 }

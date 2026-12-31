@@ -327,6 +327,9 @@ export class LaunchComplex {
     this.reset();
   }
 
+  // 시간대에 맞춰 조명탑·경고등 밝기 바꾸기
+  setTime(time) { this.mats.lamp.emissiveIntensity = time.lamp; this.mats.redLight.emissiveIntensity = time.flood ? 7 : 3; }
+
   // 발사 대기 상태로 되돌림
   reset() {
     this.st = { t: 0, erect: 0, ign: -1, umb: 0, arm: 0, hold: 0, announced: {} };

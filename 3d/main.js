@@ -7,11 +7,12 @@ import { OutputPass } from './vendor/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from './vendor/addons/environments/RoomEnvironment.js';
 import { PLANET, V, Rocket3D, Autopilot, horizon, satElements, satPosition, normalizeDesign, makeWeather, WEATHERS, launchCriteria, windSpeed, FLAMES, EXAMPLES3D, REAL_ROCKETS, LZ_LIST, SEA_DECK, RUNWAY } from './physics3d.js';
 import { World, TIERS, TIER_ORDER, SUN_DIR, softTexture, loadEarth, LAUNCH_SITE } from './world.js';
-import { buildRocket, buildCanopy, buildSatellite, makeFlame, flameMat, ionFlameMat, setFlameType, setLanding, buildISS, setGear, buildDragChute } from './rocketModel.js';
+import { buildRocket, buildCanopy, buildSatellite, makeFlame, flameMat, ionFlameMat, setFlameType, setLanding, buildISS, setGear, buildDragChute, RIM } from './rocketModel.js';
 import { ISS_INFO, ISS_EL, ISS_PERIOD, ISS_NORMAL, issState, launchWindow, issFromPad } from './iss.js';
 import { Rendezvous, RDV_LABEL, issPort, noseOf, canDock, holdDocked, undock } from './rendezvous.js';
 import { GlideHome, GLIDE_LABEL } from './glide.js';
 import { Builder } from './builder.js';
+import { TIMES, setSunDirection, buildEnvs, LightRig, buildGuideLights } from './lighting.js';
 import { RocketSound } from './sound.js';
 import { MISSIONS, evaluate, loadProgress, saveStars, unlocked, totalStars } from './missions.js';
 
@@ -56,6 +57,16 @@ scene.add(hemi, sun, sun.target);
 // NASA 지구 사진을 먼저 불러옴 (실패하면 코드로 만든 행성으로 대신)
 const earth = await loadEarth(tierKey).catch(e => { console.warn('지구 사진을 불러오지 못했어요', e); return null; });
 let world = new World(scene, tier, renderer, earth);
+// 시간대(낮·노을·밤): 하늘·조명탑·엔진 불빛
+let timeKey = TIMES[store.get('rocket3d.time', 'day')] ? store.get('rocket3d.time', 'day') : 'day';
+const envs = { day: env, ...buildEnvs(renderer) };
+const rig = new LightRig(scene, world.padRoot);
+let guideLights = null, expoNow = 1;
+function applyTime() {
+  const t = TIMES[timeKey];
+  setSunDirection(t); rig.setup(t, tierKey); world.complex.setTime(t); world.floodK = t.flood;
+  if (guideLights) guideLights.visible = t.flood > 0;
+}
 
 const rocketGroup = new THREE.Group(); scene.add(rocketGroup);
 let rocketModel = null, modelVersion = -1, flames = [];
@@ -151,6 +162,12 @@ for (const lz of LZ_LIST) (() => {   // 발사장 옆 착륙장: 콘크리트 �
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
   const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2 }));
   landingGroup.add(m);
+  // 유도등: 활주로 양옆(흰빛)·시작(초록)·끝(빨강), 착륙장 둘레(파랑)
+  const pts = [];
+  for (let a = -L / 2; a <= L / 2; a += 60) for (const s of [-1, 1]) { const p = V.mul(V.norm(V.add(RUNWAY.center, V.add(V.mul(RUNWAY.dir, a), V.mul(RUNWAY.side, s * (W / 2 + 2))))), PLANET.R + 1); pts.push([...p, '#fff0c8']); }
+  for (const [a, c] of [[-L / 2 - 6, '#2dff6a'], [L / 2 + 6, '#ff3a2a']]) for (let s = -1; s <= 1; s += 0.2) { const p = V.mul(V.norm(V.add(RUNWAY.center, V.add(V.mul(RUNWAY.dir, a), V.mul(RUNWAY.side, s * W / 2)))), PLANET.R + 1); pts.push([...p, c]); }
+  for (const lz of LZ_LIST) { const h = horizon(lz); for (let i = 0; i < 12; i++) { const b = i / 12 * Math.PI * 2; pts.push([...V.add(lz, V.add(V.mul(h.up, 1), V.add(V.mul(h.north, Math.cos(b) * 18), V.mul(h.east, Math.sin(b) * 18)))), '#5aa8ff']); } }
+  guideLights = buildGuideLights(pts); landingGroup.add(guideLights);
 })();
 let barges = [];
 function addBarge(pos) {   // 해상 착륙선: 넓은 갑판 + X + 양쪽 방벽
@@ -181,7 +198,9 @@ function clearImpacts() { impactViews.forEach(v => { if (v.sprite) { impactGroup
 // ───────── 후처리 (블룸) ─────────
 const composer = new EffectComposer(renderer);
 const renderPass = new RenderPass(scene, camera);
-const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.5, 0.45, 2.2); // 아주 밝은 것(불꽃·태양)만 번지게
+const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.5, 0.6, 2.2); // 아주 밝은 것(불꽃·태양)만 번지게
+// 아주 밝은 점이 네모나게 번지지 않도록 번짐에 들어가는 밝기에 한도를 둠
+bloom.materialHighPassFilter.fragmentShader = bloom.materialHighPassFilter.fragmentShader.replace('vec4 texel = texture2D( tDiffuse, vUv );', 'vec4 texel = min( texture2D( tDiffuse, vUv ), vec4( 7.0 ) );');
 composer.addPass(renderPass); composer.addPass(bloom); composer.addPass(new OutputPass());
 
 // ───────── 우주(위성) 목록: 이 기기에 저장, 실제 시간에 맞춰 공전 ─────────
@@ -261,6 +280,7 @@ function startFlight(d, name) {
   if (simClock == null) simClock = Date.now() + clockExtra;
   if (d) { design = normalizeDesign(d); designName = name || '나만의 로켓'; }
   weather = makeWeather(weatherKey);
+  applyTime();
   world.setWeather(weather);
   rk = new Rocket3D(design, weather);
   setFlameType(FLAMES[design.flame] || FLAMES.kerosene); lastStrike = -1;
@@ -287,7 +307,7 @@ function briefing(d, name) {
   const render = () => {
     const w = weatherKey === 'random' ? null : makeWeather(weatherKey);
     const crit = w ? launchCriteria(w) : null, go = crit ? crit.every(c => c.ok) : null;
-    sheet('<h2>🚀 발사 브리핑</h2><p class="muted">' + esc(name) + ' · 발사장: ' + LAUNCH_SITE.name + ' (실제의 1/16 크기로 줄인 지구)</p><b>오늘의 날씨</b><div class="qrow" id="wrow">' +
+    sheet('<h2>🚀 발사 브리핑</h2><p class="muted">' + esc(name) + ' · 발사장: ' + LAUNCH_SITE.name + ' (실제의 1/16 크기로 줄인 지구)</p><b>발사 시각</b><div class="qrow" id="hrow">' + Object.values(TIMES).map(t => `<button data-h="${t.key}" class="${timeKey === t.key ? 'on' : ''}">${t.icon} ${t.name}</button>`).join('') + '</div><p class="muted">' + TIMES[timeKey].fact + '</p><b>오늘의 날씨</b><div class="qrow" id="wrow">' +
       opts.map(o => `<button data-w="${o.key}" class="${weatherKey === o.key ? 'on' : ''}">${o.icon} ${o.name}</button>`).join('') + '</div>' +
       (w ? '<table class="rank"><thead><tr><th>발사 기준</th><th class="n">지금</th><th class="n">판정</th></tr></thead><tbody>' +
         crit.map(c => `<tr><td>${c.text}</td><td class="n">${c.now}</td><td class="n ${c.ok ? 'pass' : 'fail'}">${c.ok ? 'GO' : 'NO-GO'}</td></tr>`).join('') + '</tbody></table>' +
@@ -298,6 +318,7 @@ function briefing(d, name) {
       '<b>🛰 국제우주정거장 발사 창</b><div class="iss-win ' + (launchWindow(uniNow()).open ? 'open' : '') + '">' + windowText(false) + '</div><p class="muted">ISS에 가려면 발사 창이 열렸을 때 쏴야 해요. 정거장이 너무 멀리 있으면 따라잡는 데 오래 걸려요.</p>',
       [{ label: '조립으로', fn: () => {} }].concat(launchWindow(uniNow()).open ? [] : [{ label: '⏩ 발사 창까지 기다리기', keep: true, fn: () => { clockExtra += launchWindow(uniNow()).wait * 1000 + 4000; render(); } }]).concat([{ label: '발사대로 ▶', primary: true, fn: () => startFlight(d, name) }]));
     document.querySelectorAll('#wrow button').forEach(b => b.onclick = () => { weatherKey = b.dataset.w; store.set('rocket3d.weather', weatherKey); render(); });
+    document.querySelectorAll('#hrow button').forEach(b => b.onclick = () => { timeKey = b.dataset.h; store.set('rocket3d.time', timeKey); render(); });
     document.querySelectorAll('#trow button').forEach(b => b.onclick = () => { targetISS = b.dataset.t === 'iss'; store.set('rocket3d.target', b.dataset.t); render(); });
   };
   render();
@@ -490,7 +511,7 @@ function showUniverse() {
 function applyTier(key) {
   if (key === tierKey) return;
   tierKey = key; tier = TIERS[key];
-  world.build(tier);
+  world.build(tier); applyTime();
   renderer.setPixelRatio(tier.pixelRatio);
   resize();
   if (rk) rebuildModel();
@@ -912,6 +933,30 @@ function updateGearChute(dt) {
   }
 }
 
+// ───────── 엔진 불빛·시간대 조명 ─────────
+const DUSK_SUN = new THREE.Color(1, 0.42, 0.14), MOON_POS = new THREE.Vector3(-34, 52, 48);
+let envKey = 'day';
+function sceneEnv(lit, space) {   // 해가 비치면 낮, 그림자 안이면 밤 (경계에서 깜빡이지 않게 여유를 둠)
+  const bright = envKey === 'night' ? lit > 0.3 : lit > 0.12;
+  envKey = !bright ? 'night' : timeKey === 'sunset' && space < 0.5 ? 'sunset' : 'day';
+  return envs[envKey];
+}
+const fireLight = { color: new THREE.Color(0, 0, 0), pos: new THREE.Vector3() };
+function updateFire(dt, paused, warp) {
+  const L = follow && follow.lander, p0 = L ? follow.pos : rk.pos, fwd = L ? follow.fwd : rk.fwd;
+  const ion = !L && rk.coreThrust > 0 && rk.active && rk.active.ids.some(id => PARTS[id].ion);
+  const thrust = L ? L.burn * 0.8 : ion ? 0.03 : rk.thrustNow > 0 ? Math.min(1.5, 0.45 + rk.thrustNow / 900000) : 0;
+  const altP = V.len(p0) - PLANET.R, up = horizon(p0).up, low = altP < 6 ? 3.2 - altP * 0.6 : 0;   // 패드 위에서는 불빛이 바닥보다 위에 오게
+  const pos = v3(V.add(V.sub(p0, rk.pos), V.add(V.mul(fwd, -3), V.mul(up, low + (altP < 6 ? 3 : 0)))));
+  const mid = ion ? ionFlameMat.uniforms.uMid.value : flameMat.uniforms.uMid.value;
+  const color = fireColor.copy(mid).lerp(FIRE_WHITE, 0.18);
+  rig.update({ dt: paused ? 0 : dt * Math.min(warp, 4), alt: altP, map, power: paused ? rig.power : thrust, color, pos, ignited: rk.ignited && !L, padX: rk.pos[0], padZ: rk.pos[2], bloom: tier.bloom,
+    landing: altP < 500 && (L || rk.gliding) ? v3(V.add(V.sub(p0, rk.pos), V.add(V.mul(up, 32), V.mul(horizon(p0).north, 26)))) : null });
+  fireLight.color.copy(color).multiplyScalar(rig.power * 2.4); fireLight.pos.copy(pos);
+  world.fireLight = fireLight; world.viewVel = rk.vel;
+}
+const fireColor = new THREE.Color(), FIRE_WHITE = new THREE.Color(1, 0.9, 0.75);
+
 // ───────── 메인 루프 ─────────
 let last = performance.now(), first = true;
 function frame(now) {
@@ -920,6 +965,7 @@ function frame(now) {
   trackPerf(now, dtMs);
   if (mode === 'build') {
     builder.update();
+    RIM.value = 0; renderer.toneMappingExposure = 1;
     render(builder.scene, builder.camera);
   } else flightFrame(dtReal, dtMs);
   if (first) { first = false; $('loading').hidden = true; }
@@ -961,9 +1007,12 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   const alt = rk.alt;
   // 로켓이 번개를 맞음
   if (rk.strikeAt !== lastStrike && rk.strikeAt >= 0) { lastStrike = rk.strikeAt; world.bolt([0, 0, 0], horizon(rk.pos).up); }
+  world.frameDt = paused ? 0 : dtReal * Math.min(warp, 4);
   const smokeAmt = (FLAMES[design.flame] || FLAMES.kerosene).smokeAmt;
   if (!paused && rk.thrustNow > 0 && alt < PLANET.atm * 0.8 && Math.random() < smokeAmt) world.emit(rk.pos, rk.vel, rk.fwd, hz.up, alt, Math.max(1, Math.round((tierKey === 'high' ? 4 : tierKey === 'medium' ? 2 : 1) * Math.max(1, smokeAmt))));
   const followAlt = follow ? V.len(follow.pos) - PLANET.R : Infinity, viewAlt = Math.min(alt, followAlt);
+  // 엔진 불빛 (따라가는 부스터가 있으면 그쪽을 비춤)
+  updateFire(dtReal, paused, warp);
   const info = world.update(rk.pos, paused ? 0 : dtReal * Math.min(warp, 4), viewAlt, camera, renderer.domElement.height, map);
   // 발사장 절차(이렉터 후퇴·엄빌리칼 분리·작업 암·지상고정장치)와 화염유도로 수증기
   if (!paused && alt < 3000) {
@@ -1013,16 +1062,25 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   $('followBtn').hidden = !rk.debris.some(d => d.lander) && !(follow && follow.iss);
 
   // 빛·안개
-  const sunUp = SUN_DIR.dot(v3(hz.up));
-  sun.intensity = 3.0 * Math.max(0, Math.min(1, (sunUp + 0.1) / 0.3)) + (alt > PLANET.atm ? 0.6 : 0);
-  hemi.intensity = 0.35 * Math.exp(-alt / 15000) * Math.max(0.1, sunUp + 0.2);
+  // 높이 올라갈수록 지평선이 내려가므로, 밤에 쏴도 어느 높이부터는 해를 다시 만남
+  const sunUp = SUN_DIR.dot(v3(hz.up)), space = Math.min(1, alt / PLANET.atm);
+  const sunEl = Math.asin(Math.max(-1, Math.min(1, sunUp))) + Math.acos(PLANET.R / (PLANET.R + Math.max(0, alt)));
+  const lit = Math.max(0, Math.min(1, (Math.sin(sunEl) + 0.1) / 0.3)), moon = lit < 0.02;
+  if (moon) { sun.intensity = 0.22; sun.color.set(0xa9c4ff); }                      // 지구 그림자 안: 희미한 푸른 빛
+  else { sun.intensity = lit * (3.0 + 0.6 * space); sun.color.setRGB(1, 0.90, 0.79).lerp(DUSK_SUN, (1 - Math.min(1, Math.max(0, sunUp / 0.35))) * (1 - space)); }
+  hemi.intensity = 0.35 * Math.exp(-alt / 15000) * Math.max(0.1, sunUp + 0.2) + (space >= 1 ? 0.25 * (1 - lit) : 0);
+  const dark = map ? 0 : 1 - lit;
+  scene.environment = sceneEnv(lit, space);
+  RIM.value = map ? 0 : TIMES[timeKey].rim * (1 - space) + (0.12 + 0.75 * dark) * space;
+  const expo = map ? 1 : (1 + (TIMES[timeKey].exposure - 1) * (1 - space)) * (1 - 0.16 * rig.power * dark);   // 불꽃이 켜지면 카메라가 조리개를 조금 조임
+  expoNow += (expo - expoNow) * Math.min(1, dtReal * 3); renderer.toneMappingExposure = expoNow;
   scene.fog.color.copy(info.haze);
   scene.fog.near = map || viewAlt > 30000 ? 1e10 : 3000 + viewAlt; scene.fog.far = map || viewAlt > 30000 ? 2e10 : 70000 + viewAlt * 4;
   // 구름 속을 지날 때 하얗게
   const inCloud = map ? 0 : Math.min(1, info.inCloud * 1.6);
-  if (inCloud > 0.02) { scene.fog.color.lerp(new THREE.Color(0.62, 0.64, 0.68).multiplyScalar(weather.key === 'storm' ? 0.5 : 1), inCloud); scene.fog.near = 10; scene.fog.far = 150 + (1 - inCloud) * 2500; }
+  if (inCloud > 0.02) { scene.fog.color.lerp(new THREE.Color(0.62, 0.64, 0.68).multiplyScalar((weather.key === 'storm' ? 0.5 : 1) * Math.max(0.03, Math.min(1, (sunUp + 0.15) / 0.5))), inCloud); scene.fog.near = 10; scene.fog.far = 150 + (1 - inCloud) * 2500; }
   hemi.intensity += (world.flash || 0) * 2;
-  sun.position.copy(SUN_DIR).multiplyScalar(80); sun.target.position.set(0, 0, 0);
+  if (moon) sun.position.copy(MOON_POS); else sun.position.copy(SUN_DIR).multiplyScalar(80); sun.target.position.set(0, 0, 0);
   sun.castShadow = tier.shadows && alt < 300 && !map;
 
   { const st = issState(uniNow()); issObj.pos = st.pos; issObj.vel = st.vel; issObj.fwd = V.norm(st.pos); }   // ISS 위치를 카메라보다 먼저
