@@ -1,6 +1,7 @@
 // 설계({stack, radial, livery})로 실사풍 3D 로켓 모델을 만든다. 원점 = 맨 아래, +y = 기수 방향
 import * as THREE from './vendor/three.module.min.js';
 import { decalCanvas } from './flags.js';
+import { hullMaps, wearMap, PANEL_M } from './surfaces.js';
 
 const { PARTS } = window.Parts;
 const RAD = 0.625, BR = 0.42;
@@ -57,16 +58,16 @@ function mat(key) {
   if (shared[key]) return shared[key];
   const m = {
     black: () => S({ color: 0x141518, roughness: 0.55, metalness: 0.2 }),
-    steel: () => S({ color: 0x9aa0aa, roughness: 0.28, metalness: 0.9 }),
-    darkMetal: () => S({ color: 0x3a3d44, roughness: 0.45, metalness: 0.85 }),
-    copper: () => S({ color: 0xb86a3a, roughness: 0.25, metalness: 1.0, side: THREE.DoubleSide }),
+    steel: () => S({ color: 0x9aa0aa, roughness: 0.42, roughnessMap: wearMap(), metalness: 1.0 }),
+    darkMetal: () => S({ color: 0x3a3d44, roughness: 0.68, roughnessMap: wearMap(), metalness: 0.85 }),
+    copper: () => S({ color: 0xb86a3a, roughness: 0.42, roughnessMap: wearMap(), metalness: 1.0, side: THREE.DoubleSide }),
     nozzleIn: () => S({ color: 0x1a1210, roughness: 0.9, metalness: 0.2, side: THREE.BackSide }),
     heat: () => S({ color: 0x3a2a20, roughness: 0.95, metalness: 0.05 }),
     glass: () => S({ color: 0x0b1626, roughness: 0.05, metalness: 0.6 }),
     chute: () => S({ color: 0xd8d2c6, roughness: 0.9 }),
     foil: () => S({ map: foilTex(), roughness: 0.32, metalness: 1.0 }),
     solar: () => S({ map: solarTex(), roughness: 0.22, metalness: 0.4, side: THREE.DoubleSide }),
-    white: () => S({ color: 0xf1f2f4, roughness: 0.35, metalness: 0.05 }),
+    white: () => S({ color: 0xf6f7f8, map: hullMaps().color, roughness: 0.8, roughnessMap: hullMaps().rough, normalMap: hullMaps().normal, normalScale: new THREE.Vector2(0.6, 0.6), metalness: 0.05 }),
     sail: () => S({ color: 0xe8e2ff, roughness: 0.15, metalness: 1.0, side: THREE.DoubleSide, transparent: true, opacity: 0.92 }),
     balloon: () => S({ color: 0xf4f2ee, roughness: 0.6, metalness: 0.0, transparent: true, opacity: 0.95 }),
     ionGlow: () => new THREE.MeshBasicMaterial({ color: 0x66aaff }),
@@ -81,14 +82,21 @@ function paint(livery) {
   const steel = livery.finish === 'steel';   // 스테인리스 맨 금속 (스타십)
   const key = (livery.body || '#f1f2f4') + (livery.accent || '#141518') + (steel ? 's' : '');
   if (paintCache[key]) return paintCache[key];
-  const body = S({ map: panelTex(), color: new THREE.Color(livery.body || '#f1f2f4'), roughness: steel ? 0.3 : 0.38, metalness: steel ? 0.85 : 0.05 });
-  const plain = S({ color: new THREE.Color(livery.body || '#f1f2f4'), roughness: steel ? 0.28 : 0.35, metalness: steel ? 0.85 : 0.05 });
-  const accent = S({ color: new THREE.Color(livery.accent || '#141518'), roughness: 0.5, metalness: 0.2 });
+  // 칠한 외벽은 무광에 가깝게(약 0.5~0.7), 스테인리스는 반들거리게(약 0.2~0.4). 리벳·용접선은 노멀맵으로 빛을 받음
+  const hm = hullMaps(), hull = k => S({ map: hm.color, normalMap: hm.normal, normalScale: new THREE.Vector2(k, k), roughnessMap: hm.rough, color: new THREE.Color(livery.body || '#f1f2f4'), roughness: steel ? 0.6 : 0.85, metalness: steel ? 0.72 : 0.05 });
+  const body = hull(1), plain = hull(0.65);
+  const accent = S({ color: new THREE.Color(livery.accent || '#141518'), roughness: 0.75, roughnessMap: wearMap(), metalness: 0.2 });
   return (paintCache[key] = { body, plain, accent });
 }
 
+// 부품 크기가 달라도 리벳·패널 크기가 같도록 무늬 반복 횟수를 실제 길이에 맞춤
+function realUv(geo, r, h) {
+  const uv = geo.attributes.uv, u = Math.max(1, Math.round(2 * Math.PI * r / PANEL_M)), v = h / PANEL_M;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * u, uv.getY(i) * v);
+  return geo;
+}
 function cyl(rt, rb, h, seg, m, y, open) {
-  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg, 1, !!open), typeof m === 'string' ? mat(m) : m);
+  const mesh = new THREE.Mesh(realUv(new THREE.CylinderGeometry(rt, rb, h, seg, 1, !!open), Math.max(rt, rb), h), typeof m === 'string' ? mat(m) : m);
   mesh.position.y = y + h / 2;
   return mesh;
 }
@@ -104,7 +112,7 @@ function bell(rTop, rBot, h, seg, y) {
 function ogive(r, h, seg, m, y) {
   const pts = [];
   for (let i = 0; i <= 14; i++) { const t = i / 14; pts.push(new THREE.Vector2(r * Math.sqrt(1 - t * t) * (1 - t * 0.15) + 0.0001, h * t)); }
-  const mesh = new THREE.Mesh(new THREE.LatheGeometry(pts, seg), typeof m === 'string' ? mat(m) : m);
+  const mesh = new THREE.Mesh(realUv(new THREE.LatheGeometry(pts, seg), r, h), typeof m === 'string' ? mat(m) : m);
   mesh.position.y = y;
   return mesh;
 }
@@ -281,7 +289,7 @@ function partMesh(id, seg, P, opt, wd) {
     case 'tank': {
       if (p.look === 'et') {
         // 주황색 단열재 외부 탱크: 위가 둥근 탄환 모양
-        const r = RAD * W.b, foam = S({ map: panelTex(), color: 0xc8692c, roughness: 0.95 });
+        const r = RAD * W.b, foam = S({ color: 0xc8692c, map: hullMaps().color, roughness: 1, bumpMap: wearMap(), bumpScale: 2.2 });
         g.add(cyl(r, r, h - 1.8, seg, foam, 0)); g.add(ogive(r, 1.8, seg, foam, h - 1.8));
         g.add(cyl(r + 0.01, r + 0.01, 0.12, seg, foam, h * 0.42));
         break;

@@ -1,6 +1,7 @@
 // 실사풍 3D 장면: 셰이더 행성·구름층·하늘·대기, 발사장 지면, 구름 덩어리, 별, 배기 연기
 import * as THREE from './vendor/three.module.min.js';
 import { PLANET, V } from './physics3d.js';
+import { PAD_ORIGIN } from './surfaces.js';
 import { LaunchComplex, PAD_TERRAIN_R } from './launchpad.js';
 
 const DPR = window.devicePixelRatio || 1;
@@ -484,7 +485,7 @@ export class World {
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
     for (let i = 0; i < T.trees; i++) {
       const r = 90 + Math.pow(hash(i, 3, 9), 1.4) * 7000, a = hash(i, 7, 1) * Math.PI * 2, e = Math.cos(a) * r, n = Math.sin(a) * r;
-      if (Math.abs(n) < 20 && e < 0 && e > -1500) continue;
+      if (Math.abs(n) < 20 && e < 0 && e > -1500) { m4.makeScale(0, 0, 0); this.trees.setMatrixAt(i, m4); continue; }   // 그냥 건너뛰면 발사대 한가운데에 나무가 남음
       const p = surfaceOffset(e, n);
       if (this.earth && r > 1500 && sampleImg(this.earth.waterImg, toEarthDir(V.norm([p[0], p[1] + PLANET.R, p[2]])))[0] > 128) { m4.makeScale(0, 0, 0); this.trees.setMatrixAt(i, m4); continue; }
       q.setFromUnitVectors(UP, new THREE.Vector3(p[0], p[1] + PLANET.R, p[2]).normalize());
@@ -649,6 +650,7 @@ export class World {
   update(origin, dt, alt, camera, viewportH, mapMode) {
     this.time += dt;
     this.root.position.set(-origin[0], -origin[1], -origin[2]);
+    PAD_ORIGIN.value.set(PAD[0] - origin[0], PAD[1] - origin[1], PAD[2] - origin[2]);
     const camWorld = V.add(origin, [camera.position.x, camera.position.y, camera.position.z]);
     const camAlt = V.len(camWorld) - PLANET.R, up = V.norm(camWorld);
     // 하늘 돔 (카메라 위치)

@@ -5,6 +5,7 @@
 // 게임 로켓(지름 1.25 m)에 맞춰 수평 치수는 줄이고, 타워 높이는 로켓 높이에 맞춥니다.
 import * as THREE from './vendor/three.module.min.js';
 import { PAD_TOWER } from './physics3d.js';
+import { weather } from './surfaces.js';
 
 export const PAD_DEPTH = 4;          // 발사패드(K101) 높이 4 m: 주변 바닥은 패드 윗면보다 4 m 낮음
 export const PAD_TERRAIN_R = 80;     // 이 반경 안의 지형은 발사장 전용 메시가 그림
@@ -94,6 +95,8 @@ export class LaunchComplex {
       glass: new THREE.MeshStandardMaterial({ color: 0x223a52, roughness: 0.15, metalness: 0.6 }),
       tank: new THREE.MeshStandardMaterial({ color: 0xf2f2f0, roughness: 0.4, metalness: 0.3 }),
     };
+    // 단색 재질에 얼룩·균열·녹·빗물 자국 입히기 (가벼운 등급은 울퉁불퉁한 빛 계산을 뺌)
+    for (const [k, list] of Object.entries({ concrete: ['concrete', 'wall'], paint: ['green', 'blue', 'orange', 'yellow', 'red'], steel: ['steel', 'dark'], panel: ['white', 'tank'] })) for (const id of list) weather(M[id], k, !lowQ);
 
     // ── 지형: 발사장 앞마당(콘크리트)과 둘레 둔덕 ──
     const rings = lowQ ? 18 : 36, segs = lowQ ? 48 : 96, pos = [], col = [], uv = [], idx = [], c = new THREE.Color();
@@ -116,7 +119,7 @@ export class LaunchComplex {
     tg.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     tg.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     tg.setIndex(idx); tg.computeVertexNormals();
-    this.terrain = new THREE.Mesh(tg, new THREE.MeshStandardMaterial({ vertexColors: true, map: groundMap, roughness: 1 }));
+    this.terrain = new THREE.Mesh(tg, weather(new THREE.MeshStandardMaterial({ vertexColors: true, map: groundMap, roughness: 1 }), 'apron', !lowQ));
     this.terrain.receiveShadow = S;
     this.group.add(this.terrain);
 
