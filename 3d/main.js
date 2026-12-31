@@ -7,7 +7,8 @@ import { OutputPass } from './vendor/addons/postprocessing/OutputPass.js';
 import { RoomEnvironment } from './vendor/addons/environments/RoomEnvironment.js';
 import { PLANET, V, Rocket3D, Autopilot, horizon, satElements, satPosition, normalizeDesign, makeWeather, WEATHERS, launchCriteria, windSpeed, FLAMES, EXAMPLES3D, REAL_ROCKETS, LZ_LIST, SEA_DECK, RUNWAY } from './physics3d.js';
 import { World, TIERS, TIER_ORDER, SUN_DIR, softTexture, loadEarth, LAUNCH_SITE } from './world.js';
-import { buildRocket, buildCanopy, buildSatellite, makeFlame, flameMat, ionFlameMat, setFlameType, setLanding, buildISS, setGear, buildDragChute, RIM } from './rocketModel.js';
+import { buildRocket, buildCanopy, buildSatellite, makeFlame, flameMat, ionFlameMat, setFlameType, setLanding, buildISS, setGear, buildDragChute, RIM, FROST } from './rocketModel.js';
+import { WET, PuddleMirror, PAD_ORIGIN } from './surfaces.js';
 import { ISS_INFO, ISS_EL, ISS_PERIOD, ISS_NORMAL, issState, launchWindow, issFromPad } from './iss.js';
 import { Rendezvous, RDV_LABEL, issPort, noseOf, canDock, holdDocked, undock } from './rendezvous.js';
 import { GlideHome, GLIDE_LABEL } from './glide.js';
@@ -62,9 +63,10 @@ let timeKey = TIMES[store.get('rocket3d.time', 'day')] ? store.get('rocket3d.tim
 const envs = { day: env, ...buildEnvs(renderer) };
 const rig = new LightRig(scene, world.padRoot);
 let guideLights = null, expoNow = 1;
+const mirror = new PuddleMirror(); let frostT = 0, frostTanks = [];
 function applyTime() {
   const t = TIMES[timeKey];
-  setSunDirection(t); rig.setup(t, tierKey); world.complex.setTime(t); world.floodK = t.flood;
+  mirror.dispose(); setSunDirection(t); rig.setup(t, tierKey); world.complex.setTime(t); world.floodK = t.flood;
   if (guideLights) guideLights.visible = t.flood > 0;
 }
 
@@ -261,6 +263,13 @@ function rebuildModel() {
     rocketModel = { group: buildSatellite(type, 24, true), height: 2.2, nozzles: [] };
   } else rocketModel = buildRocket(rk.parts, tierKey, { name: designName, balloonUp: rk.balloon === 'rising', sailOpen: rk.sailOpen, fairing: rk.fairing !== 'off' });
   modelSail = rk.sailOpen; modelBalloon = rk.balloon;
+  // 가운데 산소통들의 위치 (서리·김·얼음 조각이 나오는 곳)
+  frostTanks = []; rocketModel.group.updateMatrixWorld(true);
+  rocketModel.group.traverse(o => {
+    if (!o.isMesh || !o.geometry.attributes.aTank) return;
+    const g = o.geometry.parameters, c = new THREE.Vector3().setFromMatrixPosition(o.matrixWorld);
+    if (Math.hypot(c.x, c.z) < 0.1) frostTanks.push({ r: Math.max(g.radiusTop, g.radiusBottom) + 0.05, y0: c.y - g.height * 0.1, y1: c.y + g.height * 0.46 });
+  });
   rocketGroup.add(rocketModel.group);
   canopy.position.y = rocketModel.height;
   for (const nz of rocketModel.nozzles) { const f = makeFlame(nz[4]); f.position.set(nz[0], nz[1], nz[2]); f.userData.size = nz[3]; f.userData.kind = nz[4]; rocketGroup.add(f); flames.push(f); }
@@ -292,6 +301,7 @@ function startFlight(d, name) {
   follow = null; $('followBtn').classList.remove('on'); $('followBtn').hidden = true;
   setSas('off'); setThrottle(1);
   rebuildModel();
+  frostT = 0.35;
   fitPadToRocket();
   countdown = null; ignT = -1; wasIgnited = false;
   mstate = { auto: false, sat: null, maxAp: 0, doneShown: false, stars: 0, docked: false, cargo: false };
@@ -312,7 +322,7 @@ function briefing(d, name) {
       (w ? '<table class="rank"><thead><tr><th>발사 기준</th><th class="n">지금</th><th class="n">판정</th></tr></thead><tbody>' +
         crit.map(c => `<tr><td>${c.text}</td><td class="n">${c.now}</td><td class="n ${c.ok ? 'pass' : 'fail'}">${c.ok ? 'GO' : 'NO-GO'}</td></tr>`).join('') + '</tbody></table>' +
         `<p class="${go ? 'pass' : 'fail'}">${go ? '✔ 발사 가능 (GO)' : '⚠ 기준을 넘었어요 (NO-GO). 실제라면 발사를 미뤄요. 그래도 도전할 수 있지만 위험해요!'}</p>` +
-        '<p class="muted">' + ({ clear: '바람이 약하고 맑아요.', cloudy: '구름층을 뚫고 올라가요. 실험실이 있으면 구름 속 물방울을 채집할 수 있어요.', windy: '강한 옆바람과 제트기류! 발사탑에 부딪히거나, 날개가 없으면 자세가 흔들릴 수 있어요.', storm: '비와 번개! 번개를 맞으면 장치가 잠시 멈출 수 있어요(아폴로 12호처럼).' }[w.key]) + '</p>'
+        '<p class="muted">' + ({ wet: '비가 막 그쳐 발사장 바닥이 젖어 있어요. 물웅덩이에 비친 로켓과 불꽃을 찾아보세요.', fog: '땅에 안개가 깔려 앞이 잘 안 보여요. 안개는 땅에 내려앉은 구름이에요. 조명 빛이 물방울에 흩어져 빛줄기가 보여요.', clear: '바람이 약하고 맑아요.', cloudy: '구름층을 뚫고 올라가요. 실험실이 있으면 구름 속 물방울을 채집할 수 있어요.', windy: '강한 옆바람과 제트기류! 발사탑에 부딪히거나, 날개가 없으면 자세가 흔들릴 수 있어요.', storm: '비와 번개! 번개를 맞으면 장치가 잠시 멈출 수 있어요(아폴로 12호처럼).' }[w.key]) + '</p>'
         : '<p class="muted">발사할 때 날씨가 무작위로 정해져요.</p>') +
       '<b>비행 목표</b><div class="qrow" id="trow"><button data-t="free" class="' + (targetISS ? '' : 'on') + '">🚀 자유 비행</button><button data-t="iss" class="' + (targetISS ? 'on' : '') + '">🛰 ISS 랑데부·도킹</button></div>' +
       '<b>🛰 국제우주정거장 발사 창</b><div class="iss-win ' + (launchWindow(uniNow()).open ? 'open' : '') + '">' + windowText(false) + '</div><p class="muted">ISS에 가려면 발사 창이 열렸을 때 쏴야 해요. 정거장이 너무 멀리 있으면 따라잡는 데 오래 걸려요.</p>',
@@ -941,6 +951,21 @@ function sceneEnv(lit, space) {   // 해가 비치면 낮, 그림자 안이면 �
   envKey = !bright ? 'night' : timeKey === 'sunset' && space < 0.5 ? 'sunset' : 'day';
   return envs[envKey];
 }
+// 후처리가 없는 등급에서는 three.js가 안개색에 톤매핑(ACES)을 하지 않아 하늘과 밝기가 어긋남 → 같은 식을 미리 적용
+function acesFog(c, exposure) {
+  const k = exposure / 0.6, r = c.r * k, g = c.g * k, b = c.b * k, f = v => (v * (v + 0.0245786) - 0.000090537) / (v * (0.983729 * v + 0.4329510) + 0.238081), q = v => Math.max(0, Math.min(1, v));
+  const x = f(0.59719 * r + 0.35458 * g + 0.04823 * b), y = f(0.07600 * r + 0.90834 * g + 0.01566 * b), z = f(0.02840 * r + 0.13383 * g + 0.83777 * b);
+  c.setRGB(q(1.60475 * x - 0.53108 * y - 0.07367 * z), q(-0.10208 * x + 1.10813 * y - 0.00605 * z), q(-0.00327 * x - 0.07276 * y + 1.07602 * z));
+}
+// 젖은 바닥과 서리
+function updateWet(dt, viewAlt) {
+  WET.k.value = weather.wet || 0; WET.rain.value = weather.rain || 0; WET.time.value += dt;
+  WET.sky.value.copy(scene.fog.color).multiplyScalar(weather.key === 'fog' ? 1 : 1.15);
+  if (tier.bloom && WET.k.value > 0.1 && !map && viewAlt < 400 && cam.dist < 600) {
+    const c = world.complex;
+    mirror.render(renderer, scene, camera, PAD_ORIGIN.value.y - 4, [c.terrain, world.ground, world.planet, world.cloudShell, world.atmos, world.rain], [world.sky, world.stars]);
+  } else mirror.off();
+}
 const fireLight = { color: new THREE.Color(0, 0, 0), pos: new THREE.Vector3() };
 function updateFire(dt, paused, warp) {
   const L = follow && follow.lander, p0 = L ? follow.pos : rk.pos, fwd = L ? follow.fwd : rk.fwd;
@@ -951,6 +976,7 @@ function updateFire(dt, paused, warp) {
   const mid = ion ? ionFlameMat.uniforms.uMid.value : flameMat.uniforms.uMid.value;
   const color = fireColor.copy(mid).lerp(FIRE_WHITE, 0.18);
   rig.update({ dt: paused ? 0 : dt * Math.min(warp, 4), alt: altP, map, power: paused ? rig.power : thrust, color, pos, ignited: rk.ignited && !L, padX: rk.pos[0], padZ: rk.pos[2], bloom: tier.bloom,
+    haze: map ? 0 : Math.max(world.fogK || 0, (weather.wet || 0) * 0.3), frost: FROST.value, tanks: frostTanks, climb: rk.speed || 0, light: 0.12 + 0.9 * Math.max(0, SUN_DIR.y) + 0.35 * (world.floodK || 0) + 0.5 * rig.power,
     landing: altP < 500 && (L || rk.gliding) ? v3(V.add(V.sub(p0, rk.pos), V.add(V.mul(up, 32), V.mul(horizon(p0).north, 26)))) : null });
   fireLight.color.copy(color).multiplyScalar(rig.power * 2.4); fireLight.pos.copy(pos);
   world.fireLight = fireLight; world.viewVel = rk.vel;
@@ -965,7 +991,7 @@ function frame(now) {
   trackPerf(now, dtMs);
   if (mode === 'build') {
     builder.update();
-    RIM.value = 0; renderer.toneMappingExposure = 1;
+    RIM.value = 0; FROST.value = 0; renderer.toneMappingExposure = 1;
     render(builder.scene, builder.camera);
   } else flightFrame(dtReal, dtMs);
   if (first) { first = false; $('loading').hidden = true; }
@@ -1012,12 +1038,20 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   if (!paused && rk.thrustNow > 0 && alt < PLANET.atm * 0.8 && Math.random() < smokeAmt) world.emit(rk.pos, rk.vel, rk.fwd, hz.up, alt, Math.max(1, Math.round((tierKey === 'high' ? 4 : tierKey === 'medium' ? 2 : 1) * Math.max(1, smokeAmt))));
   const followAlt = follow ? V.len(follow.pos) - PLANET.R : Infinity, viewAlt = Math.min(alt, followAlt);
   // 엔진 불빛 (따라가는 부스터가 있으면 그쪽을 비춤)
+  // 산소통 서리: 발사 전에 점점 두꺼워지고, 날아오르면 바람에 벗겨짐
+  if (!paused) { if (!rk.lifted) frostT = Math.min(1, frostT + dtReal / 25); else frostT = Math.max(0, frostT - dtReal * Math.min(warp, 4) / 35); }
+  FROST.value = frostT;
   updateFire(dtReal, paused, warp);
   const info = world.update(rk.pos, paused ? 0 : dtReal * Math.min(warp, 4), viewAlt, camera, renderer.domElement.height, map);
   // 발사장 절차(이렉터 후퇴·엄빌리칼 분리·작업 암·지상고정장치)와 화염유도로 수증기
   if (!paused && alt < 3000) {
     for (const m of world.complex.update(dtReal * Math.min(warp, 4), rk)) toast(m, false, 4200);
     world.steam(world.complex.steam(rk, tierKey === 'high' ? 3 : tierKey === 'medium' ? 2 : 1));
+  }
+  // 산소통에서 새어 나온 찬 산소가 만든 하얀 김: 벽을 타고 흘러내려 바람에 날림
+  if (!paused && !rk.ignited && frostTanks.length && Math.random() < dtReal * (tierKey === 'high' ? 9 : tierKey === 'medium' ? 5 : 2)) {
+    const t = frostTanks[Math.floor(Math.random() * frostTanks.length)], a = Math.random() * Math.PI * 2, wv = Math.min(4, weather.wind0 * 0.4);
+    world.steam([[[Math.cos(a) * t.r, t.y1 - 0.2, Math.sin(a) * t.r], [Math.cos(a) * 0.8 + Math.cos(weather.dir) * wv, -1.2 - Math.random(), Math.sin(a) * 0.8 + Math.sin(weather.dir) * wv], 2 + Math.random() * 1.5, 0.22]]);
   }
   // 점화 순간 '쿵', 비행 시간 표시, 엔진 소리
   if (rk.ignited && !wasIgnited) { ignT = rk.t; sound.boom(1.1, 1); }
@@ -1076,6 +1110,9 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   expoNow += (expo - expoNow) * Math.min(1, dtReal * 3); renderer.toneMappingExposure = expoNow;
   scene.fog.color.copy(info.haze);
   scene.fog.near = map || viewAlt > 30000 ? 1e10 : 3000 + viewAlt; scene.fog.far = map || viewAlt > 30000 ? 2e10 : 70000 + viewAlt * 4;
+  // 땅에 깔린 안개: 약 400 m 앞까지만 보임
+  const fogK = map ? 0 : world.fogK || 0;
+  if (fogK > 0) { const q = Math.pow(1 - fogK, 2.5); scene.fog.near = 25 + q * scene.fog.near; scene.fog.far = 420 + q * scene.fog.far; sun.intensity *= 1 - 0.6 * fogK; }
   // 구름 속을 지날 때 하얗게
   const inCloud = map ? 0 : Math.min(1, info.inCloud * 1.6);
   if (inCloud > 0.02) { scene.fog.color.lerp(new THREE.Color(0.62, 0.64, 0.68).multiplyScalar((weather.key === 'storm' ? 0.5 : 1) * Math.max(0.03, Math.min(1, (sunUp + 0.15) / 0.5))), inCloud); scene.fog.near = 10; scene.fog.far = 150 + (1 - inCloud) * 2500; }
@@ -1090,6 +1127,9 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   const ob = updateOrbitView();
   if (ob && !ob.escape && rk.lifted) mstate.maxAp = Math.max(mstate.maxAp, ob.ap); else if (ob && ob.escape) mstate.maxAp = Infinity;
   updateMission();
+  if (guideLights) guideLights.material.opacity = 1 - 0.85 * fogK;
+  updateWet(paused ? 0 : dtReal, viewAlt);
+  if (!tier.bloom) acesFog(scene.fog.color, renderer.toneMappingExposure);
   render(scene, camera);
   drawDial(axes);
   updateHud(ob, warp);

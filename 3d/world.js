@@ -217,9 +217,9 @@ void main(){
 
 function skyMaterial() {
   return new THREE.ShaderMaterial({
-    uniforms: { uSun: { value: SUN_DIR }, uUp: { value: new THREE.Vector3(0, 1, 0) }, uAlt: { value: 0 }, uDip: { value: 0 }, uFlash: { value: 0 }, uGloom: { value: 0 } },
+    uniforms: { uSun: { value: SUN_DIR }, uUp: { value: new THREE.Vector3(0, 1, 0) }, uAlt: { value: 0 }, uDip: { value: 0 }, uFlash: { value: 0 }, uGloom: { value: 0 }, uFog: { value: 0 }, uFogC: { value: new THREE.Color() } },
     vertexShader: `varying vec3 vD; void main(){ vD = position; vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position = p.xyww; }`,
-    fragmentShader: `uniform vec3 uSun; uniform vec3 uUp; uniform float uAlt; uniform float uDip; uniform float uFlash; uniform float uGloom; varying vec3 vD;
+    fragmentShader: `uniform vec3 uSun; uniform vec3 uUp; uniform float uAlt; uniform float uDip; uniform float uFlash; uniform float uGloom; uniform float uFog; uniform vec3 uFogC; varying vec3 vD;
 void main(){
   vec3 d = normalize(vD);
   float e = dot(d, uUp) + uDip;                         // 고도가 높을수록 지평선이 내려감
@@ -244,6 +244,7 @@ void main(){
   col += vec3(0.25, 0.5, 1.0) * glow * max(sunUp + 0.3, 0.0);   // 우주에서 본 대기 띠
   col = mix(col, vec3(0.32, 0.34, 0.38) * 0.6 * max(daylight, 0.025), uGloom);                   // 흐린 날·뇌우
   col += vec3(1.0, 0.95, 0.88) * smoothstep(0.99955, 0.99985, mu) * 40.0 * (1.0 - uGloom); // 태양 원반
+  col = mix(col, uFogC * (1.0 + 0.5 * pow(mu, 6.0) * daylight), uFog * (1.0 - 0.25 * smoothstep(0.2, 1.0, e)));   // 안개
   col += vec3(0.8, 0.85, 1.0) * uFlash;
   gl_FragColor = vec4(col, 1.0);
   ${OUT}
@@ -514,7 +515,7 @@ export class World {
 
     // 배기 연기
     const N = T.particles;
-    this.pWorld = new Float64Array(N * 3); this.pVel = new Float64Array(N * 3); this.pLife = new Float32Array(N); this.pMax = new Float32Array(N); this.pHead = 0;
+    this.pWorld = new Float64Array(N * 3); this.pVel = new Float64Array(N * 3); this.pLife = new Float32Array(N); this.pMax = new Float32Array(N); this.pScale = new Float32Array(N).fill(1); this.pHead = 0;
     const pg = new THREE.BufferGeometry();
     pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3).setUsage(THREE.DynamicDrawUsage));
     pg.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(N), 1).setUsage(THREE.DynamicDrawUsage));
@@ -536,10 +537,10 @@ export class World {
   // 발사장 좌표의 수증기 입자 추가 ([위치, 속도, 수명] 목록)
   steam(list) {
     const N = this.tier.particles;
-    for (const [p, v, life] of list) {
+    for (const [p, v, life, scale] of list) {
       const k = this.pHead; this.pHead = (this.pHead + 1) % N;
       for (let a = 0; a < 3; a++) { this.pWorld[k * 3 + a] = p[a] + PAD[a]; this.pVel[k * 3 + a] = v[a]; }
-      this.pMax[k] = this.pLife[k] = life;
+      this.pMax[k] = this.pLife[k] = life; this.pScale[k] = scale || 1;
     }
   }
 
@@ -628,7 +629,7 @@ export class World {
   emit(pos, vel, fwd, up, alt, count) {
     const N = this.tier.particles;
     for (let i = 0; i < count; i++) {
-      const k = this.pHead; this.pHead = (this.pHead + 1) % N;
+      const k = this.pHead; this.pHead = (this.pHead + 1) % N; this.pScale[k] = 1;
       const rnd = () => Math.random() - 0.5;
       if (alt < 25) {
         let d = [rnd(), rnd(), rnd()];
@@ -676,6 +677,16 @@ export class World {
     this.cloudShell.material.uniforms.uTime.value = this.time;
     this.atmos.material.uniforms.uAlpha.value = mapMode ? 1 : Math.max(0, Math.min(1, (camAlt - 25000) / 50000));
 
+    // 땅에 깔린 안개: 고도 약 150 m부터 옅어져 500 m 위에서는 맑음
+    const fw = this.weather || {}, fogK = this.fogK = mapMode ? 0 : (fw.fog || 0) * (1 - Math.max(0, Math.min(1, (camAlt - 150) / 350)));
+    if (fogK > 0) {
+      const day = Math.max(0.02, Math.min(1, (sunUp + 0.25) / 0.45)), f = 0.02 * (this.floodK || 0);
+      (this.fogC || (this.fogC = new THREE.Color())).setRGB(0.42 * day + f, 0.45 * day + f, 0.50 * day + f * 1.1); haze.lerp(this.fogC, fogK);
+      this.stars.material.opacity *= 1 - fogK;
+      for (const m of [this.planet.material, this.cloudShell.material]) { m.uniforms.uHaze.value = Math.max(m.uniforms.uHaze.value, fogK); m.uniforms.uHazeDist.value *= 1 - 0.99 * fogK; m.uniforms.uHazeColor.value.copy(haze); }
+    }
+    su.uFog.value = fogK; su.uFogC.value.copy(haze);
+
     const near = !mapMode && alt < 60000;
     this.ground.visible = this.pad.visible = this.trees.visible = near;
     // 우주에서는 행성 구름층(셸), 가까이서는 입체 구름
@@ -684,7 +695,7 @@ export class World {
     let inCloud = 0;
     if (this.clouds) {
       this.clouds.visible = !mapMode && camAlt < 40000;
-      const cu = this.clouds.material.uniforms;
+      const cu = this.clouds.material.uniforms; cu.uOpacity.value = 1 - fogK;
       cu.uLight.value = (0.035 + 1.565 * Math.max(0, Math.min(1, (sunUp + 0.1) / 0.5))) * (w.key === 'storm' ? 0.55 : w.clouds > 0.6 ? 0.85 : 1) * (1 + (this.flash || 0) * 2);
       const dk = Math.max(0, Math.min(1, (0.35 - sunUp) / 0.25)) * Math.max(0, Math.min(1, (sunUp + 0.25) / 0.2)); cu.uTop.value.setRGB(1, 1 - 0.3 * dk, 1 - 0.46 * dk);   // 노을에 물든 구름
       cu.uHazeColor.value.copy(haze); cu.uHaze.value = Math.min(0.9, dens);
@@ -739,7 +750,7 @@ export class World {
       this.pLife[k] -= dt;
       for (let a = 0; a < 3; a++) { this.pVel[k * 3 + a] *= drag; this.pWorld[k * 3 + a] += this.pVel[k * 3 + a] * dt; pa[k * 3 + a] = this.pWorld[k * 3 + a] - origin[a]; va[k * 3 + a] = this.pVel[k * 3 + a] - vv[a]; }
       const age = 1 - this.pLife[k] / this.pMax[k];
-      sa[k] = 3 + age * 10; aa[k] = Math.max(0, 0.5 * (1 - age) * Math.min(1, age * 6));
+      sa[k] = (3 + age * 10) * this.pScale[k]; aa[k] = Math.max(0, 0.5 * (1 - age) * Math.min(1, age * 6));
     }
     P.aVel.needsUpdate = P.position.needsUpdate = P.aSize.needsUpdate = P.aAlpha.needsUpdate = true;
     const pu = this.particles.material.uniforms;

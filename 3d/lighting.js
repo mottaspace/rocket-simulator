@@ -38,7 +38,7 @@ export function buildEnvs(renderer) {
 // ── 불똥: 셔터가 열린 1/48초(180° 셔터) 동안 움직인 만큼 길게 늘어난 줄무늬 ──
 const SHUTTER = 1 / 48;
 class Sparks {
-  constructor(n) {
+  constructor(n, cold) {   // cold: 불똥 대신 떨어지는 얼음 조각
     this.n = n; this.head = 0;
     this.p = new Float32Array(n * 3); this.v = new Float32Array(n * 3); this.life = new Float32Array(n); this.max = new Float32Array(n).fill(1);
     const g = new THREE.BufferGeometry(), idx = [], corner = new Float32Array(n * 8);
@@ -48,29 +48,31 @@ class Sparks {
     g.setAttribute('aHeat', new THREE.BufferAttribute(new Float32Array(n * 4), 1).setUsage(THREE.DynamicDrawUsage));
     g.setAttribute('aCorner', new THREE.BufferAttribute(corner, 2)); g.setIndex(idx);
     this.mesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
-      uniforms: { uShutter: { value: SHUTTER }, uPix: { value: 0.0015 } },
+      uniforms: { uShutter: { value: SHUTTER }, uPix: { value: 0.0015 }, uCold: { value: cold ? 1 : 0 }, uLight: { value: 1 } },
       vertexShader: `#include <common>
 #include <logdepthbuf_pars_vertex>
-attribute vec3 aVel; attribute float aHeat; attribute vec2 aCorner; uniform float uShutter; uniform float uPix; varying float vH; varying vec2 vC;
+attribute vec3 aVel; attribute float aHeat; attribute vec2 aCorner; uniform float uCold; uniform float uShutter; uniform float uPix; varying float vH; varying vec2 vC;
 void main(){
   vec4 a = modelViewMatrix * vec4(position, 1.0), b = modelViewMatrix * vec4(position - aVel * uShutter, 1.0);
   vec4 mv = mix(a, b, aCorner.x);
   vec2 d = a.xy - b.xy; float l = length(d); d = l > 1e-5 ? d / l : vec2(0.0, 1.0);
-  mv.xy += vec2(-d.y, d.x) * aCorner.y * max(0.035, -mv.z * uPix) * step(0.001, aHeat);
+  mv.xy += vec2(-d.y, d.x) * aCorner.y * max(uCold > 0.5 ? 0.09 : 0.035, -mv.z * uPix) * step(0.001, aHeat);
   gl_Position = projectionMatrix * mv; vH = aHeat; vC = aCorner;
 #include <logdepthbuf_vertex>
 }`,
       fragmentShader: `#include <common>
 #include <logdepthbuf_pars_fragment>
-varying float vH; varying vec2 vC;
+varying float vH; varying vec2 vC; uniform float uCold; uniform float uLight;
 void main(){
 #include <logdepthbuf_fragment>
+  if (uCold > 0.5 && vH <= 0.0) discard;
   vec3 c = mix(vec3(1.0, 0.22, 0.03), vec3(1.0, 0.78, 0.38), vH) * (1.0 + 7.0 * vH);
+  if (uCold > 0.5) gl_FragColor = vec4(vec3(0.82, 0.91, 1.0) * uLight, min(1.0, vH * 2.0) * 0.85); else
   gl_FragColor = vec4(c, vH * (1.0 - vC.x * 0.85) * (1.0 - vC.y * vC.y * 0.6));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`,
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      transparent: true, depthWrite: false, blending: cold ? THREE.NormalBlending : THREE.AdditiveBlending, side: THREE.DoubleSide,
     }));
     this.mesh.frustumCulled = false; this.mesh.visible = false; this.mesh.renderOrder = 6; this.alive = 0;
   }
@@ -109,13 +111,44 @@ function glowTexture() {
   g.fillStyle = gr; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(cv);
 }
 
+// ── 조명 빛줄기: 공기 속 물방울·먼지에 빛이 흩어져 보이는 원뿔. 가장자리와 끝으로 갈수록 옅어짐 ──
+const BEAM = { k: { value: 0 }, t: { value: 0 } };
+function buildBeam(from, to, color, wide) {
+  const a = new THREE.Vector3(...from), d = new THREE.Vector3(...to).sub(a), len = d.length();
+  const g = new THREE.CylinderGeometry(wide, 0.9, len, 28, 1, true); g.translate(0, len / 2, 0);
+  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({
+    uniforms: { uK: BEAM.k, uT: BEAM.t, uC: { value: new THREE.Color(color) }, uLen: { value: len } },
+    vertexShader: `#include <common>
+#include <logdepthbuf_pars_vertex>
+varying vec3 vNv; varying vec3 vPv; varying vec3 vL; uniform float uLen;
+void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); vPv = mv.xyz; vNv = normalMatrix * normal; vL = vec3(position.x, position.y / uLen, position.z); gl_Position = projectionMatrix * mv;
+#include <logdepthbuf_vertex>
+}`,
+    fragmentShader: `#include <common>
+#include <logdepthbuf_pars_fragment>
+varying vec3 vNv; varying vec3 vPv; varying vec3 vL; uniform float uK; uniform float uT; uniform vec3 uC; uniform float uLen;
+void main(){
+#include <logdepthbuf_fragment>
+  float e = abs(dot(normalize(vNv), normalize(vPv)));
+  float drift = 0.8 + 0.2 * sin(vL.x * 0.5 + uT * 0.35) * sin(vL.y * uLen * 0.22 - uT * 0.22 + vL.z * 0.4);     // 천천히 흐르는 안개 결
+  float a = pow(e, 2.2) * pow(1.0 - vL.y, 1.5) * smoothstep(1.0, 6.0, length(vPv)) * drift * uK;
+  gl_FragColor = vec4(uC * a, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
+  }));
+  m.position.copy(a); m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()); m.renderOrder = 4.6; return m;
+}
+
 const FLOODS = [[-34, 20, -30], [33, 20, -29], [34, 20, 27], [-33, 20, 28]];   // launchpad.js의 조명탑 4기 머리 위치
+const ICE = { high: 180, medium: 90, low: 30 };
 const SPARKS = { high: 260, medium: 130, low: 50 };
 
 // 발사장 조명탑·엔진 불빛·불똥을 한 묶음으로 관리. padRoot: 발사장 좌표 그룹
 export class LightRig {
   constructor(scene, padRoot) {
-    this.scene = scene; this.padRoot = padRoot; this.floods = []; this.halos = []; this.tex = glowTexture(); this.t = 0;
+    this.scene = scene; this.padRoot = padRoot; this.floods = []; this.halos = []; this.beams = []; this.haze = 0; this.tex = glowTexture(); this.t = 0;
     // 엔진 불빛: 항상 하나 켜 두고 밝기만 바꿈 (조명 개수가 바뀌면 셰이더를 다시 만들어 멈칫하기 때문)
     this.engine = new THREE.PointLight(0xffa050, 0, 260, 2); scene.add(this.engine);
     this.glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false })); this.glow.visible = false; this.glow.renderOrder = 5; scene.add(this.glow);
@@ -125,9 +158,14 @@ export class LightRig {
     this.time = time; this.tierKey = tierKey;
     for (const l of this.floods) { this.padRoot.remove(l, l.target); l.dispose(); }
     for (const h of this.halos) this.padRoot.remove(h);
-    this.floods = []; this.halos = [];
+    for (const b of this.beams) { this.padRoot.remove(b); b.geometry.dispose(); b.material.dispose(); }
+    this.floods = []; this.halos = []; this.beams = [];
     if (this.sparks) { this.padRoot.remove(this.sparks.mesh); this.sparks.mesh.geometry.dispose(); this.sparks.mesh.material.dispose(); }
     this.sparks = new Sparks(SPARKS[tierKey] || 100); this.padRoot.add(this.sparks.mesh);
+    if (this.ice) { this.padRoot.remove(this.ice.mesh); this.ice.mesh.geometry.dispose(); this.ice.mesh.material.dispose(); }
+    this.ice = new Sparks(ICE[tierKey] || 40, true); this.padRoot.add(this.ice.mesh);
+    // 안개 낀 날에는 낮에도 조명탑을 켜므로 빛줄기는 시간대와 관계없이 만들어 둠
+    FLOODS.forEach((p, i) => { const b = buildBeam(p, [p[0] * 0.05, 6, p[2] * 0.05], i % 2 ? 0xffe2b8 : 0xdfeaff, 7); b.visible = false; this.padRoot.add(b); this.beams.push(b); });
     if (!time.flood) return;
     const use = tierKey === 'high' ? [0, 1, 2, 3] : [0, 2];       // 가벼운 등급은 마주 보는 2기만 실제로 비춤
     for (const i of use) {
@@ -155,9 +193,12 @@ export class LightRig {
     this.engine.color.copy(e.color); this.engine.position.copy(e.pos);
     // 밤에 활주로·착륙장 근처에서는 같은 조명을 '착륙장 투광등'으로 씀
     if (e.landing && this.power < 0.05 && this.time.flood && !e.map) { this.engine.intensity = 5200 * this.time.flood; this.engine.color.set(0xeaf1ff); this.engine.position.copy(e.landing); }
+    // 빛줄기: 공기가 맑으면 거의 안 보이고, 안개가 짙을수록 뚜렷함
+    BEAM.t.value = this.t; BEAM.k.value = Math.max(0.05 * this.time.flood, e.haze * (0.22 + 0.6 * this.time.flood));
+    for (const b of this.beams) b.visible = near && e.alt < 1500 && BEAM.k.value > 0.01 && (this.time.flood > 0 || e.haze > 0.3);
     // 번짐 효과가 없는 등급에서는 빛무리로 대신함
-    this.glow.visible = !e.map && !e.bloom && this.power > 0.03;
-    if (this.glow.visible) { this.glow.position.copy(e.pos); this.glow.material.color.copy(e.color); this.glow.material.opacity = 0.75 * this.power * fl; const k = 16 + 6 * this.power; this.glow.scale.set(k, k, 1); }
+    this.glow.visible = !e.map && (!e.bloom || e.haze > 0.35) && this.power > 0.03;
+    if (this.glow.visible) { this.glow.position.copy(e.pos); this.glow.material.color.copy(e.color); this.glow.material.opacity = 0.75 * this.power * fl; const k = (16 + 6 * this.power) * (1 + 1.6 * Math.max(0, e.haze - 0.3)); this.glow.scale.set(k, k, 1); }
     // 불똥: 발사대 근처에서만
     if (e.ignited && e.power > 0.05 && e.alt < 90 && e.dt > 0) {
       const n = Math.ceil(this.sparks.n * 1.1 * e.dt * (1 - e.alt / 120));
@@ -167,6 +208,15 @@ export class LightRig {
       }
     }
     this.sparks.update(e.dt);
+    // 점화 진동에 산소통 겉면의 얼음이 떨어짐
+    if (e.ignited && e.frost > 0.1 && e.power > 0.05 && e.alt < 120 && e.dt > 0 && e.tanks.length) {
+      const n = Math.ceil(this.ice.n * 0.5 * e.dt);
+      for (let i = 0; i < n; i++) {
+        const t = e.tanks[Math.floor(Math.random() * e.tanks.length)], a = Math.random() * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
+        this.ice.spawn(e.padX + c * t.r, e.alt + t.y0 + Math.random() * (t.y1 - t.y0), e.padZ + s * t.r, c * (0.6 + Math.random() * 1.6), e.climb * 0.8, s * (0.6 + Math.random() * 1.6), 1.6 + Math.random() * 1.6);
+      }
+    }
+    this.ice.mesh.material.uniforms.uLight.value = e.light; this.ice.update(e.dt);
   }
 }
 

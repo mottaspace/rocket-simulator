@@ -1,7 +1,7 @@
 // 설계({stack, radial, livery})로 실사풍 3D 로켓 모델을 만든다. 원점 = 맨 아래, +y = 기수 방향
 import * as THREE from './vendor/three.module.min.js';
 import { decalCanvas } from './flags.js';
-import { hullMaps, wearMap, PANEL_M } from './surfaces.js';
+import { hullMaps, wearMap, noiseTexture, PANEL_M } from './surfaces.js';
 
 const { PARTS } = window.Parts;
 const RAD = 0.625, BR = 0.42;
@@ -52,6 +52,32 @@ function rimify(m) {
   m.customProgramCacheKey = () => 'rim';
   return m;
 }
+// 서리: 영하 183 °C 액체산소가 든 통 겉면에 공기 중 수증기가 얼어붙음 (0 = 없음, 1 = 두껍게)
+export const FROST = { value: 0 };
+function frostify(m) {
+  const rim = m.onBeforeCompile;
+  m.onBeforeCompile = sh => {
+    rim(sh); sh.uniforms.uFrost = FROST; sh.uniforms.uNoise = { value: noiseTexture() };
+    sh.vertexShader = 'attribute float aTank; varying vec4 vFr;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vFr = vec4(position, aTank);');
+    sh.fragmentShader = 'varying vec4 vFr; uniform float uFrost; uniform sampler2D uNoise;\n' + sh.fragmentShader
+      .replace('#include <color_fragment>', `#include <color_fragment>
+  float frK = 0.0;
+  if (uFrost > 0.01) {
+    float lod = clamp(log2(length(vViewPosition) * 0.03), 0.0, 6.0); vec2 fu = vec2(atan(vFr.x, vFr.z) / 6.2831853 * 2.0, vFr.y * 0.16);
+    vec4 f1 = textureLod(uNoise, fu, lod), f2 = textureLod(uNoise, fu * vec2(3.0, 3.4) + 0.3, lod);
+    float edge = smoothstep(0.36, 0.44, vFr.w + (f2.a - 0.5) * 0.12) * (1.0 - smoothstep(0.94, 0.985, vFr.w));            // 위쪽 산소통에만 낌
+    frK = edge * smoothstep(0.66 - 0.4 * uFrost, 0.8 - 0.4 * uFrost, f1.a * 0.55 + f2.r * 0.45) * min(1.0, uFrost * 2.0);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.66, 0.80, 0.93) * (0.82 + 0.4 * f2.g), frK * 0.88);
+  }`)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = mix(roughnessFactor, 0.9, frK);')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\n  metalnessFactor *= 1.0 - frK;')
+      // 얼음 속으로 스며든 빛이 가장자리에서 푸르게 비쳐 나옴
+      .replace('float rimF =', `outgoingLight += frK * vec3(0.30, 0.62, 1.0) * dot(totalDiffuse, vec3(0.33)) * (0.12 + 0.75 * pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 2.0));
+  float rimF =`);
+  };
+  m.customProgramCacheKey = () => 'rim-frost';
+  return m;
+}
 const S = (o) => rimify(new THREE.MeshStandardMaterial(o));
 const shared = {};
 function mat(key) {
@@ -86,7 +112,7 @@ function paint(livery) {
   const hm = hullMaps(), hull = k => S({ map: hm.color, normalMap: hm.normal, normalScale: new THREE.Vector2(k, k), roughnessMap: hm.rough, color: new THREE.Color(livery.body || '#f1f2f4'), roughness: steel ? 0.6 : 0.85, metalness: steel ? 0.72 : 0.05 });
   const body = hull(1), plain = hull(0.65);
   const accent = S({ color: new THREE.Color(livery.accent || '#141518'), roughness: 0.75, roughnessMap: wearMap(), metalness: 0.2 });
-  return (paintCache[key] = { body, plain, accent });
+  return (paintCache[key] = { body, plain, accent, tank: frostify(hull(1)) });
 }
 
 // 부품 크기가 달라도 리벳·패널 크기가 같도록 무늬 반복 횟수를 실제 길이에 맞춤
@@ -295,7 +321,9 @@ function partMesh(id, seg, P, opt, wd) {
         break;
       }
       const rb = RAD * W.b, rt = RAD * W.t, rAt = f => rb + (rt - rb) * f;
-      g.add(cyl(rt, rb, h, seg, P.body, 0));
+      const wall = cyl(rt, rb, h, seg, P.tank, 0), wp = wall.geometry.attributes.position;
+      wall.geometry.setAttribute('aTank', new THREE.Float32BufferAttribute(Array.from({ length: wp.count }, (_, i) => wp.getY(i) / h + 0.5), 1));   // 통 안에서의 높이 비율
+      g.add(wall);
       g.add(cyl(rAt(0.02) + 0.008, rb + 0.008, 0.16, seg, P.accent, 0));
       g.add(cyl(rt + 0.008, rAt(0.98) + 0.008, 0.16, seg, P.accent, h - 0.16));
       if (h > 4) g.add(cyl(rAt(0.51) + 0.008, rAt(0.49) + 0.008, 0.1, seg, P.accent, h * 0.5));

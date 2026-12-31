@@ -36,6 +36,66 @@ export function noiseTexture() {
 // 발사장 좌표의 원점 (떠다니는 원점 방식이라 매 프레임 바뀜)
 export const PAD_ORIGIN = { value: new THREE.Vector3() };
 
+// ── 젖은 바닥: 모든 발사장 재질이 함께 쓰는 값 ──
+const BLANK = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1); BLANK.needsUpdate = true;
+export const WET = { k: { value: 0 }, rain: { value: 0 }, time: { value: 0 }, sky: { value: new THREE.Color() }, refl: { value: BLANK }, reflM: { value: new THREE.Matrix4() }, reflOn: { value: 0 } };
+const WET_PARS = `uniform float uWet; uniform float uRain; uniform float uWetT; uniform vec3 uWetSky; uniform sampler2D uRefl; uniform mat4 uReflM; uniform float uReflOn; uniform vec3 uPadO;
+float ringH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+vec2 ripple(vec2 p){                                       // 빗방울이 만든 동그란 물결
+  vec2 s = vec2(0.0);
+  for (int i = 0; i < 2; i++) { vec2 q = p * (i == 0 ? 1.1 : 1.7) + float(i) * 7.3, c = floor(q); float h = ringH(c), t = fract(uWetT * (0.9 + 0.5 * h) + h * 9.0);
+    vec2 d = q - c - 0.3 - 0.4 * vec2(ringH(c + 3.1), ringH(c + 5.7)); float r = length(d), w = r - t * 0.45; s += d / max(r, 0.02) * sin(w * 60.0) * exp(-w * w * 900.0) * (1.0 - t); }
+  return s;
+}
+`;
+// 재질의 색·거칠기를 정한 다음: 젖은 곳은 어둡고 매끄럽게, 낮은 곳은 물웅덩이
+const WET_COLOR = `
+  float upK = smoothstep(0.8, 0.95, nG.y), wetK = uWet * upK * WET_AREA, pudH = texture2D(uNoise, vPadP.xz * 0.021 + 0.53).r * 0.88 + nM.a * 0.12;
+  float pudK = upK * step(0.01, uWet) * WET_AREA * (1.0 - smoothstep(0.27 + 0.2 * uWet, 0.31 + 0.2 * uWet, pudH));
+  diffuseColor.rgb *= (1.0 - 0.4 * wetK) * (1.0 - 0.45 * pudK); roughK = mix(mix(roughK, 0.4, wetK), 0.1, pudK); bumpK *= 1.0 - pudK;`;
+const WET_LIGHT = `
+  if (max(wetK, pudK) > 0.01) {
+    float ndv = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), wF = 0.05 + 0.95 * pow(1.0 - ndv, 4.0), wm = max(wetK, pudK);
+    vec2 rip = uRain > 0.01 ? ripple(vPadP.xz) * uRain * (1.0 - smoothstep(30.0, 90.0, length(vViewPosition))) : vec2(0.0);
+    vec3 wr = uWetSky * (1.0 + 2.0 * rip.x);
+    if (uReflOn > 0.5 && abs(vPadP.y + 4.0) < 0.4) { vec4 q = uReflM * vec4(vPadP + uPadO, 1.0); wr = texture2D(uRefl, q.xy / q.w + rip * 0.02 + (nF.rg - 0.5) * 0.02 * (1.0 - pudK), (1.0 - pudK) * 4.5).rgb; }
+    outgoingLight = mix(outgoingLight - reflectedLight.indirectSpecular * wm, min(wr, vec3(12.0)), wF * mix(0.4, 1.0, pudK) * wm);
+  }
+#include <opaque_fragment>`;
+
+// 앞마당 물웅덩이에 비친 모습: 바닥 아래에 뒤집힌 카메라를 두고 절반 크기로 한 번 더 그림 (높음 등급 전용)
+export class PuddleMirror {
+  constructor() {
+    this.cam = new THREE.PerspectiveCamera(); this.rt = null;
+    this.bias = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
+    this.fwd = new THREE.Vector3(); this.up = new THREE.Vector3(); this.size = new THREE.Vector2();
+  }
+  off() { WET.reflOn.value = 0; WET.refl.value = BLANK; }
+  dispose() { this.off(); if (this.rt) { this.rt.dispose(); this.rt = null; } }
+  // y: 바닥 높이(화면 좌표), hide: 바닥 아래에 있어 거울 속에서 빼야 할 물체, sky: 카메라를 따라다니는 하늘
+  render(renderer, scene, camera, y, hide, sky) {
+    this.off(); if (camera.position.y <= y + 0.2) return;
+    renderer.getDrawingBufferSize(this.size); const w = Math.max(64, this.size.x >> 1), h = Math.max(64, this.size.y >> 1);
+    if (!this.rt) this.rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+    else if (this.rt.width !== w || this.rt.height !== h) this.rt.setSize(w, h);
+    const c = this.cam; camera.updateMatrixWorld();
+    camera.getWorldDirection(this.fwd); this.up.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    c.position.set(camera.position.x, 2 * y - camera.position.y, camera.position.z);
+    c.up.set(this.up.x, -this.up.y, this.up.z).negate();
+    c.lookAt(c.position.x + this.fwd.x, c.position.y - this.fwd.y, c.position.z + this.fwd.z);
+    c.near = camera.near; c.far = camera.far; c.projectionMatrix.copy(camera.projectionMatrix); c.projectionMatrixInverse.copy(camera.projectionMatrixInverse); c.updateMatrixWorld();
+    WET.reflM.value.copy(this.bias).multiply(c.projectionMatrix).multiply(c.matrixWorldInverse);
+    const was = hide.map(o => o && o.visible), auto = renderer.shadowMap.autoUpdate, target = renderer.getRenderTarget();
+    hide.forEach(o => { if (o) o.visible = false; });
+    for (const s of sky) s.position.copy(c.position);
+    renderer.shadowMap.autoUpdate = false; renderer.setRenderTarget(this.rt); renderer.clear(); renderer.render(scene, c);
+    renderer.setRenderTarget(target); renderer.shadowMap.autoUpdate = auto;
+    for (const s of sky) s.position.copy(camera.position);
+    hide.forEach((o, i) => { if (o) o.visible = was[i]; });
+    WET.refl.value = this.rt.texture; WET.reflOn.value = 1;
+  }
+}
+
 // 재질 하나에 얼룩·균열·녹을 입힘. kind: concrete(콘크리트) · apron(앞마당 지면) · paint(칠한 철골) · steel(맨 금속) · panel(흰 외벽·탱크)
 const WEATHER = {
   concrete: `
@@ -75,21 +135,24 @@ const WEATHER = {
   roughK = 0.42 + 0.4 * nM.a; bumpK = nM.a * 0.003;`,
 };
 export function weather(m, kind, bump = true) {
+  const wet = kind === 'concrete' || kind === 'apron';
   m.onBeforeCompile = sh => {
     sh.uniforms.uNoise = { value: noiseTexture() }; sh.uniforms.uPadO = PAD_ORIGIN;
+    if (wet) Object.assign(sh.uniforms, { uWet: WET.k, uRain: WET.rain, uWetT: WET.time, uWetSky: WET.sky, uRefl: WET.refl, uReflM: WET.reflM, uReflOn: WET.reflOn });
     sh.vertexShader = 'varying vec3 vPadP; uniform vec3 uPadO;\n' + sh.vertexShader.replace('#include <project_vertex>', `#include <project_vertex>
 #ifdef USE_INSTANCING
   vPadP = (instanceMatrix * vec4(transformed, 1.0)).xyz;
 #else
   vPadP = (modelMatrix * vec4(transformed, 1.0)).xyz - uPadO;
 #endif`);
-    sh.fragmentShader = 'varying vec3 vPadP; uniform sampler2D uNoise;\n' + sh.fragmentShader
+    sh.fragmentShader = 'varying vec3 vPadP; uniform sampler2D uNoise;\n' + (wet ? WET_PARS : '') + sh.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>
   float roughK = roughness, metalK = metalness, bumpK = 0.0, crackK = 0.0, metalnessFactor = metalness;
   vec3 nG = abs(normalize(cross(dFdx(vPadP), dFdy(vPadP)) + 1e-9));
   vec2 pUv = nG.y > 0.6 ? vPadP.xz : nG.x > nG.z ? vPadP.zy : vPadP.xy;      // 면이 향한 쪽에 맞춰 무늬를 입힘
   vec4 nL = texture2D(uNoise, pUv * 0.043), nM = texture2D(uNoise, pUv * 0.21 + 0.37), nF = texture2D(uNoise, pUv * 0.9), nC = texture2D(uNoise, pUv * 0.075 + 0.11);
-${WEATHER[kind]}`)
+${WEATHER[kind]}${wet ? WET_COLOR.replaceAll('WET_AREA', kind === 'apron' ? 'gray' : '1.0') : ''}`)
+      .replace('#include <opaque_fragment>', wet ? WET_LIGHT : '#include <opaque_fragment>')
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(roughK, 0.05, 1.0);')
       .replace('#include <metalnessmap_fragment>', 'metalnessFactor = metalK;')
       .replace('#include <normal_fragment_maps>', !bump ? '#include <normal_fragment_maps>' : `#include <normal_fragment_maps>

@@ -225,7 +225,9 @@ export const WEATHERS = {
   clear:  { key: 'clear',  name: '맑음',     icon: '☀️', wind0: 3,  jet: 25, gust: 0.15, clouds: 0.25, rain: 0, lightning: 0 },
   cloudy: { key: 'cloudy', name: '구름 많음', icon: '⛅', wind0: 6,  jet: 35, gust: 0.25, clouds: 0.8,  rain: 0, lightning: 0 },
   windy:  { key: 'windy',  name: '강풍',     icon: '💨', wind0: 17, jet: 75, gust: 0.45, clouds: 0.45, rain: 0, lightning: 0 },
-  storm:  { key: 'storm',  name: '뇌우',     icon: '⛈️', wind0: 13, jet: 45, gust: 0.6,  clouds: 1.0,  rain: 1, lightning: 0.07 },
+  wet:    { key: 'wet',    name: '비 갠 뒤',  icon: '🌦️', wind0: 4,  jet: 28, gust: 0.2,  clouds: 0.5,  rain: 0, lightning: 0, wet: 0.85 },
+  fog:    { key: 'fog',    name: '안개',     icon: '🌫️', wind0: 1,  jet: 22, gust: 0.05, clouds: 0.5,  rain: 0, lightning: 0, wet: 0.3, fog: 1 },
+  storm:  { key: 'storm',  name: '뇌우',     icon: '⛈️', wind0: 13, jet: 45, gust: 0.6,  clouds: 1.0,  rain: 1, lightning: 0.07, wet: 1 },
 };
 export function makeWeather(key) {
   if (!WEATHERS[key]) { const ks = Object.keys(WEATHERS); key = ks[Math.floor(Math.random() * ks.length)]; }

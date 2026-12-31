@@ -47,7 +47,7 @@ export const MISSIONS = [
     done: c => !!c.sat,
     bonus: [
       { text: '둥근 궤도: 근지점과 원지점 차이 30 km 이내', ok: c => c.sat && c.sat.ap - c.sat.pe <= 30000 },
-      { text: '뇌우·강풍이 아닌 날(GO)에 발사하기', ok: c => c.weather === 'clear' || c.weather === 'cloudy' },
+      { text: '뇌우·강풍이 아닌 날(GO)에 발사하기', ok: c => c.weather !== 'windy' && c.weather !== 'storm' },
     ],
     progress: c => c.sat ? '위성 분리 성공!' : '궤도에 올라 [위성 분리]를 누르세요',
   },
