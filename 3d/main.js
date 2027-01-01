@@ -16,6 +16,7 @@ import { Builder } from './builder.js';
 import { TIMES, setSunDirection, buildEnvs, LightRig, buildGuideLights } from './lighting.js';
 import { RocketSound } from './sound.js';
 import { MISSIONS, evaluate, loadProgress, saveStars, unlocked, totalStars } from './missions.js';
+import { ProgressBar } from './progress.js';
 
 const { PARTS } = window.Parts;
 const $ = id => document.getElementById(id);
@@ -329,7 +330,9 @@ function startFlight(d, name) {
   rdv = null; docked = false; rcsDir = null; glide = null;
   gearT = 0; chuteT = 0; chuteGone = 0; tdShown = false;
   cam.dist = Math.max(30, rocketModel.height * 2.6); cam.el = 0.12; cam.az = 0.5;
+  flightLog = []; $('toast').classList.remove('show');
   setMode('flight');
+  progress.reset(rk, () => ({ iss: targetISS || !!rdv, docked: !!mstate.docked }));
 }
 
 // ───────── 발사 전 브리핑 (날씨·발사 기준) ─────────
@@ -469,7 +472,6 @@ function tickCountdown(dt) {
     countdown.shown = n;
     if (n > 0) {
       if (n === COUNT_FROM) toast('발사 ' + n + '초 전! 카운트다운 시작', false, 1500);
-      else if (n <= 5 && !rk.ignited) toast(String(n), false, 900);
       if (!sound.say(KO_NUM[n])) sound.beep(false);
     }
     else { if (!sound.say('발사!', { rate: 1.1, pitch: 1.05 })) sound.beep(true); countdown = null; if (rk.hold) rk.release(); else if (rk.nextAction === 'launch') { if (autopilot) rk.throttle = 1; rk.stage(); } }
@@ -508,7 +510,19 @@ function sheet(html, actions) {
 }
 function closeSheet() { $('sheetBg').hidden = true; }
 let toastTimer = 0;
+// 비행 중 좋은 소식·안내는 가운데를 가리지 않고 왼쪽 진행 단계의 기록에 남김. 위험·실패(빨강)만 가운데에 띄움
+let flightLog = [];
+const progress = new ProgressBar($('progress'), openFlightLog);
+function flightNote(text, bad) {
+  const [head, ...rest] = text.split('\n');
+  flightLog.push({ at: rk && rk.ignited && ignT >= 0 ? 'T+ ' + fmtClock(rk.t - ignT) : '발사 전', head, more: rest.join('\n'), bad: !!bad });
+  if (!bad) progress.note(head);
+}
+function openFlightLog() {
+  sheet('<h2>📜 발사 기록</h2><p class="muted">아래로 갈수록 나중에 일어난 일이에요. 보는 동안 비행은 잠시 멈춰요.</p>' + (flightLog.length ? '<ol class="flog">' + flightLog.map(l => '<li><time>' + l.at + '</time><div class="' + (l.bad ? 'bad' : '') + '">' + esc(l.head) + (l.more ? '<small>' + esc(l.more) + '</small>' : '') + '</div></li>').join('') + '</ol>' : '<p>아직 기록이 없어요. [발사!]를 누르면 여기에 쌓여요.</p>'), [{ label: '계속 비행', primary: true }]);
+}
 function toast(text, bad, ms) {
+  if (mode === 'flight') { flightNote(text, bad); if (!bad) return; }
   const t = $('toast'); t.textContent = text; t.classList.toggle('bad', !!bad); t.classList.add('show');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms || 2600);
 }
@@ -762,7 +776,7 @@ function updateHud(ob, warp) {
     : '날씨 ' + weather.icon + ' ' + weather.name + ' · 바람 ' + fmtN(weather.wind0) + ' m/s · ' + windowText(true);
   if (follow && follow.iss) $('stageInfo').textContent = '🛰 국제우주정거장 · 고도 ' + fmtDist(ISS_INFO.alt) + ' · ' + fmtN(V.len(follow.vel)) + ' m/s · 한 바퀴 ' + fmtN(ISS_PERIOD / 60, 1) + '분 · 내 로켓까지 ' + fmtDist(V.len(V.sub(follow.pos, rk.pos)));
   else if (follow) { const L = follow.lander, fa = V.len(follow.pos) - PLANET.R - L.ground; $('stageInfo').textContent = '🛬 ' + follow.name + ' · ' + (L.result ? (L.result.ok ? '착륙 성공!' : '착륙 실패') : PHASE_KO[L.phase] || L.phase) + ' · 고도 ' + fmtDist(Math.max(0, fa)) + ' · ' + fmtN(V.len(follow.vel)) + ' m/s · 연료 ' + Math.round(L.fuel) + ' kg'; }
-  updateTarget();
+  updateTarget(); progress.update();
   const ap = $('apLabel'); ap.hidden = !autopilot; if (autopilot) ap.textContent = '자동 비행: ' + autopilot.label;
   if (Math.abs(rk.throttle * 100 - parseInt($('thVal').textContent, 10)) > 0.5) setThrottle(rk.throttle);
 }
@@ -804,6 +818,7 @@ function resize() {
   composer.setPixelRatio(tier.pixelRatio); composer.setSize(w, h);
   camera.aspect = w / h; camera.updateProjectionMatrix();
   builder.resize(w, h);
+  progress.layout();
 }
 window.addEventListener('resize', resize);
 
@@ -880,7 +895,7 @@ function openMission(id) {
 }
 $('bMission').onclick = openMissions;
 $('bMissionChip').onclick = () => openMission(missionId);
-$('fMission').onclick = () => { const m = curMission(); if (m) toast('🎯 ' + m.goal + '\n보너스: ' + m.bonus.map(b => b.text).join(' · '), false, 3600); };
+$('fMission').onclick = () => { const m = curMission(); if (m) sheet('<h2>🎯 ' + esc(m.title) + '</h2><p>' + esc(m.goal) + '</p><p class="muted">보너스: ' + m.bonus.map(b => esc(b.text)).join(' · ') + '</p>', [{ label: '계속 비행', primary: true }]); };
 updateBuildChip();
 
 // ───────── ISS 랑데부·도킹 화면 ─────────

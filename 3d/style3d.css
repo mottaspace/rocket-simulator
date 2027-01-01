@@ -127,3 +127,30 @@ body.mode-build .mission-chip.fl, body.mode-flight .mission-chip.bd { display: n
 
 #homeBtn { color: #7dff9b; }
 #homeBtn[hidden] { display: none; }
+
+/* ── 발사 진행 단계 (왼쪽, 아래에서 위로 채워짐) ── */
+.progress { position: absolute; left: 8px; top: calc(104px + var(--safe-t)); width: 158px; pointer-events: none; z-index: 1; }
+.pg-head { pointer-events: auto; display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; padding: 6px 8px 5px; border: 1px solid rgba(140,170,220,.4); border-bottom: 0; border-radius: 12px 12px 0 0; background: rgba(8,16,34,.82); color: #fff; font-size: 12.5px; text-align: left; white-space: nowrap; }
+.pg-head i { font-style: normal; font-size: 11px; color: #9fd0ff; text-decoration: underline; }
+.pg-mini { display: none; font-style: normal; font-weight: 700; }
+.pg-list { list-style: none; margin: 0; padding: 2px 8px 6px; border: 1px solid rgba(140,170,220,.4); border-top: 1px solid rgba(140,170,220,.2); border-radius: 0 0 12px 12px; background: rgba(8,16,34,.72); }
+.pg-list li { position: relative; display: flex; align-items: center; gap: 7px; height: var(--row, 30px); color: #b4bdd2; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.pg-list li::before { content: ''; position: absolute; left: 7px; top: 50%; height: 100%; width: 3px; background: #69738c; }
+.pg-list li:last-child::before { display: none; }
+.pg-list li.ok::before, .pg-list li.cur::before { background: #2fd05f; }
+.pg-list svg { width: 15px; height: 15px; flex: none; fill: currentColor; }
+.pg-dot { position: relative; flex: none; width: 17px; height: 17px; border-radius: 50%; background: #69738c; border: 2px solid #8d97b0; display: grid; place-items: center; font-size: 10px; font-weight: 900; line-height: 1; color: #fff; }
+.pg-list li.ok { color: #e9f1ff; } .pg-list li.ok .pg-dot { background: #1c9c43; border-color: #6df09a; }
+.pg-list li.cur { color: #fff; } .pg-list li.cur .pg-dot { background: #1c5f33; border-color: #7dffa6; animation: pgGlow 1.4s ease-in-out infinite; }
+.pg-list li.cur .pg-l { padding: 2px 8px; margin-left: -3px; border-radius: 999px; background: rgba(36,128,66,.75); border: 1px solid #4fce78; }
+.pg-list li.bad .pg-dot { background: #b3302c; border-color: #ff9a90; animation: none; } .pg-list li.bad .pg-l { background: rgba(160,40,36,.8); border-color: #ff8077; }
+@keyframes pgGlow { 50% { box-shadow: 0 0 9px 3px rgba(80,255,130,.75); } }
+@media (prefers-reduced-motion: reduce) { .pg-list li.cur .pg-dot { animation: none; } }
+.pg-note { position: absolute; left: calc(100% + 8px); top: 0; width: max-content; max-width: 210px; margin: 0; padding: 6px 10px; border-radius: 10px; background: rgba(8,16,34,.78); border: 1px solid rgba(140,170,220,.3); color: #dfe8fb; font-size: 12px; line-height: 1.4; opacity: 0; transition: opacity .3s; }
+.pg-note.show { opacity: 1; }
+.progress.tight .pg-list li { font-size: 11.5px; } .progress.tight .pg-dot { width: 15px; height: 15px; font-size: 9px; } .progress.tight .pg-list li::before { left: 6px; } .progress.tight svg { width: 13px; height: 13px; }
+.progress.tight .pg-list li.cur .pg-l { padding: 0 7px; }
+.progress.mini { width: auto; } .progress.mini .pg-list, .progress.mini .pg-t { display: none; } .progress.mini .pg-mini { display: inline; } .progress.mini .pg-head { border: 1px solid rgba(140,170,220,.4); border-radius: 999px; padding: 4px 10px; }
+@media (max-width: 600px) { .progress { width: 130px; top: calc(126px + var(--safe-t)); } .pg-head { padding: 5px 7px; font-size: 11.5px; } .progress:not(.mini) .pg-head b { font-size: 11.5px; } .pg-t { font-size: 0; } .pg-t::after { content: '진행'; font-size: 11.5px; } .pg-list li { gap: 5px; font-size: 11.5px; } .pg-note { display: none; } .pg-list li.cur .pg-l { padding: 1px 5px; margin-left: -4px; } }
+.flog { list-style: none; margin: 8px 0; padding: 0; } .flog li { display: grid; grid-template-columns: 58px 1fr; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; line-height: 1.45; } .flog time { color: #ffd27a; font-variant-numeric: tabular-nums; } .flog .bad { color: #ff9a9a; } .flog small { display: block; color: var(--ink-2); font-size: 12.5px; white-space: pre-line; }
+#toast { z-index: 4; }
