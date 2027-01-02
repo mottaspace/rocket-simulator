@@ -1,6 +1,7 @@
 // 발사 진행 단계: 로켓이 올라가는 방향처럼 아래에서 위로 채워지는 막대.
 // 로켓 구성(단 수·부스터·페어링·실제 발사 순서)에서 단계를 만들고, 비행 상태를 보고 완료를 표시함.
 import { PLANET, analyze3d } from './physics3d.js';
+import { ORDER } from './landing.js';
 const { PARTS } = window.Parts;
 
 const svg = d => '<svg viewBox="0 0 20 20" aria-hidden="true">' + d + '</svg>';
@@ -32,6 +33,9 @@ export function makeSteps(rk, ctx) {
   // 속도 변화량이 궤도에 한참 모자란 로켓(과학 로켓·연습용)은 궤도 대신 최고 높이까지 갔다가 내려옴
   let orbit = !rk.seq && analyze3d(rk.design).totalDv < 2300;
   const hop = orbit;
+  // 달 탐사: 지구 궤도 다음에 달로 출발 → (우주선 분리) → 달 중력권 → 달 궤도
+  const addMoon = () => { if (ctx().moon && !hop) { add('soi', 'orbit', '달 중력권 진입', () => rk.lunar.soi); add('loi', 'burn', '달 궤도 진입', () => rk.lunar.orbit); } };
+  const addTli = () => { if (ctx().moon && !hop && !out.some(s => s.key === 'tli')) add('tli', 'burn', '달로 출발', () => rk.lunar.tli); };
   const addOrbit = () => { if (!orbit) { orbit = true; add('orbit', 'orbit', '궤도 진입', () => rk.orbited); } };
   add('ready', 'ready', '발사 준비', () => rk.ignited || rk.lifted);
   if (rk.balloon === 'ready') {
@@ -56,12 +60,12 @@ export function makeSteps(rk, ctx) {
     if (pw && (i > 0 || seq.fair === 'boosters')) addFair();
     if (i === N - 1) return;
     const nx = rk.segs[i + 1], npw = powered(nx), craft = seq.craft && i === N - 2;
-    if (!npw || craft) { addFair(); addOrbit(); }
+    if (!npw || craft) { addFair(); addOrbit(); if (craft) addTli(); }
     const sepStep = () => add('sep' + i, isSat(nx) ? 'sat' : 'sep', isSat(nx) ? '위성 분리' : craft || !npw ? '우주선 분리' : looks(s, 'et') ? '외부 탱크 분리' : name + ' 분리', gone);
     const ignStep = () => { if (npw && !craft) add('ign' + (i + 1), 'burn', (looks(nx, 'oms') ? '궤도 엔진' : (i + 2 + no) + '단') + ' 점화', () => rk.stageNo > i + 1 || (rk.stageNo === i + 1 && rk.thrustNow > 0) || (!!rk.hot && rk.stageNo === i)); };
     if (seq.hot && npw && !craft) { ignStep(); sepStep(); } else { sepStep(); ignStep(); }
   });
-  addFair(); addOrbit();
+  addFair(); addOrbit(); addTli(); addMoon();
   if (hop) {
     add('apex', 'orbit', '최고 높이', () => rk.ignited && rk.lifted && rk.vertSpeed < 0 && rk.alt > 200);
     if (rk.hasChute) add('chute', 'home', '낙하산 펴기', () => rk.chute === 'open');
@@ -73,6 +77,19 @@ export function makeSteps(rk, ctx) {
   return seq.craft ? out.filter(s => s.key !== 'burn' + (N - 1)) : out;
 }
 
+// 달 착륙과 지구 귀환은 새 단계 목록으로 바꿔 보여 줌. L = 착륙 안내(Landing)
+export function landingSteps(rk, L) {
+  const after = p => () => L.rank > ORDER.indexOf(p), s = (key, icon, label, done) => ({ key, icon: ICONS[icon], label, done, ok: false }), lk = L.kit === 'lk';
+  return [s('l0', 'orbit', '달 궤도', () => true), s('l1', 'ready', '착륙지 해돋이', after('bright'))].concat(lk ? [s('l2', 'dock', '우주 유영', after('walk'))] : [], [
+    s('l3', 'sep', '착륙선 분리', () => rk.lunar.undocked), s('l4', 'burn', '하강 궤도', after('doi')), s('l5', 'burn', '동력 하강 점화', () => rk.lunar.pdi), s('l6', 'burn', '감속', after('brake')), s('l7', 'orbit', '착륙지 접근', after('approach')),
+    s('l8', 'flag', '달 착륙', () => rk.lunar.landed), s('l9', 'ready', '첫발', () => rk.lunar.step), s('l10', 'flag', '달 표면 탐사', after('eva')), s('end', 'liftoff', '이륙', () => rk.lunar.ascended)]);
+}
+export function returnSteps(rk, L) {
+  const after = p => () => L.rank > ORDER.indexOf(p), s = (key, icon, label, done) => ({ key, icon: ICONS[icon], label, done, ok: false });
+  return [s('r0', 'liftoff', '달에서 이륙', () => rk.lunar.ascended), s('r1', 'orbit', '달 궤도', after('ascent')), s('r2', 'dock', '모선과 도킹', () => rk.lunar.redocked), s('r3', 'sep', '착륙선 보내기', after('xfer')), s('r4', 'burn', '지구로 출발', () => rk.lunar.tei),
+    s('r5', 'sep', '기계선 분리', () => rk.lunar.entry), s('r6', 'burn', '대기권 재진입', after('entry')), s('r7', 'home', '낙하산 펴기', () => rk.chute === 'open'), s('r8', 'flag', '지구 도착', () => rk.state === 'landed'), s('end', 'flag', '임무 완료', () => false)];
+}
+
 // 화면의 진행 막대. onLog: 기록 단추를 눌렀을 때
 export class ProgressBar {
   constructor(el, onLog) {
@@ -82,17 +99,20 @@ export class ProgressBar {
     this.head.onclick = onLog;
     const left = document.querySelector('.left-ctrl'); if (left && window.ResizeObserver) new ResizeObserver(() => this.layout()).observe(left);   // ISS·귀환 단추가 나타나면 다시 맞춤
   }
-  reset(rk, ctx) { this.rk = rk; this.ctx = ctx; this.iss = ctx().iss; this.home = false; this.steps = makeSteps(rk, ctx); this.note(''); this.sig = ''; this.update(); this.layout(); }
+  reset(rk, ctx) { this.rk = rk; this.ctx = ctx; this.iss = ctx().iss; this.home = this.ch = false; this.title('발사 진행 단계'); this.steps = makeSteps(rk, ctx); this.note(''); this.sig = ''; this.update(); this.layout(); }
   note(text) { clearTimeout(this.timer); this.noteEl.textContent = text; this.noteEl.classList.toggle('show', !!text); if (text) this.timer = setTimeout(() => this.noteEl.classList.remove('show'), 7000); }
+  title(t) { this.el.querySelector('.pg-t').textContent = t; }
+  chapter(t, steps) { this.ch = true; this.title(t); this.steps = steps; this.sig = ''; this.update(); this.layout(); }
   insert(key, icon, label, done) { this.steps.splice(this.steps.length - 1, 0, { key, icon: ICONS[icon], label, done, ok: false }); this.sig = ''; }
   update() {
     const rk = this.rk; if (!rk) return;
     const c = this.ctx(), S = this.steps, end = S[S.length - 1];
     // 비행 중에 ISS를 목표로 바꾼 경우
-    if (c.iss && !S.some(s => s.key === 'dock')) { this.insert('dock', 'dock', 'ISS 도킹', () => this.ctx().docked); end.ok = false; this.layout(); }
+    if (this.ch) { /* 달 착륙·귀환 */ }
+    else if (c.iss && !S.some(s => s.key === 'dock')) { this.insert('dock', 'dock', 'ISS 도킹', () => this.ctx().docked); end.ok = false; this.layout(); }
     else if (!c.iss && !c.docked) { const k = S.findIndex(s => s.key === 'dock' && !s.ok); if (k >= 0) { S.splice(k, 1); this.sig = ''; this.layout(); } }
     // 궤도에서 내려오기 시작하면 귀환 단계를 덧붙임
-    if (!this.home && rk.orbited && !rk.isSatellite && rk.state === 'flying' && (rk.gliding || rk.hasChute)) {
+    if (!this.ch && !this.home && !rk.onMoon && !rk.lunar.tli && rk.orbited && !rk.isSatellite && rk.state === 'flying' && (rk.gliding || rk.hasChute)) {
       const o = rk.orbit();
       if (!o.escape && o.pe < PLANET.atm * 0.9) {
         this.home = true; end.ok = false;

@@ -36,6 +36,10 @@
 - 날씨와 실패: 발사 전 브리핑에서 맑음·구름 많음·강풍·뇌우를 고르고 발사 기준(GO/NO-GO)을 확인. 바람·돌풍·제트기류, 번개, 최대 동압·옆바람 하중에 의한 파손, 날개 없는 자세 불안정, 재진입 열, 발사탑 충돌, 연료 부족 궤도 실패를 계산하고 결과 화면에서 원인과 과학 설명을 보여 줍니다.
 - 그래픽 품질: PC는 "높음"(그림자·블룸·고해상도 행성), 휴대폰은 "중간"으로 시작하고, 3초 평균이 26fps 아래로 떨어지면 자동으로 한 단계 낮춥니다. 메뉴 → "성능 측정(40초)"으로 기기별 평균·하위 1% fps를 기록합니다.
 - `3d/textures/`의 지구 이미지 출처: NASA Earth Observatory — Blue Marble Next Generation(2004년 8월, 지형·해저지형), Earth at Night 2012. NASA 이미지는 퍼블릭 도메인이며 NASA는 출처 표기를 요청합니다.
+- `3d/textures/`의 달 이미지 출처: NASA's Scientific Visualization Studio — CGI Moon Kit (달 정찰 궤도선 LRO의 LROC 색 지도).
+- `3d/textures/earth_clouds_2048.jpg`(지구 구름): three.js 저장소(r160, MIT)의 `earth_clouds_2048.png`에서 구름 농도만 뽑아 줄인 것.
+- `3d/audio/`의 교신 음성: 1969년 아폴로 11호의 실제 녹음. NASA “Apollo 11 Highlights”(Internet Archive, 퍼블릭 도메인 표시)와 NASA Historical Sounds의 첫발 음성을 짧게 자르고 크기를 고르게 맞춤. 장면 연결과 한국어 자막은 `apollo.js`, 재생은 `radio.js`. 영어 원문은 NASA Apollo Lunar Surface Journal 대화록과 대조.
+- 달 탐사(새턴 5·N1): 지구 궤도 → 달 궤도 → 착륙 → 표면 탐사 → 이륙·도킹 → 지구 귀환. `moon.js`(달 궤도 계산), `moontrip.js`(달까지), `landsite.js`(착륙지 지형), `landing.js`(착륙~귀환 안내), `lander.js`·`moonbase.js`·`moonview.js`(모형·지형·달 그림).
 - 배치한 위성은 지금은 이 기기(localStorage)에만 저장되어 실제 시간에 맞춰 공전합니다. 반 공유 우주는 Firestore 연결 단계에서 추가합니다.
 
 ### 로컬 실행

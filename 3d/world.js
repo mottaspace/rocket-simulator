@@ -17,7 +17,7 @@ export const SUN_DIR = new THREE.Vector3(0.55, 0.62, 0.56).normalize();
 export const CLOUD_ALT = 3200;
 
 // ── GLSL 공통: 해시·값 잡음·fbm, 행성 표면색 ──
-const NOISE = `
+export const NOISE = `
 float hash13(vec3 p){ p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 float vnoise(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(mix(hash13(i), hash13(i + vec3(1,0,0)), f.x), mix(hash13(i + vec3(0,1,0)), hash13(i + vec3(1,1,0)), f.x), f.y),
@@ -56,7 +56,7 @@ const LOGF = ['#include <common>', '#include <logdepthbuf_pars_fragment>'].join(
 const OUT = '#include <tonemapping_fragment>\n#include <colorspace_fragment>';
 
 // 구면 ↔ 텍스처 좌표 (행성 축 = z). 경도 이음매에서 밉맵이 튀지 않게 두 u 중 변화가 작은 쪽을 쓴다(Tarini)
-const SPH = `
+export const SPH = `
 vec2 dirToUv(vec3 n){ return vec2(atan(n.y, n.x) / 6.2831853 + 0.5, asin(clamp(n.z, -1.0, 1.0)) / 3.1415927 + 0.5); }
 vec3 uvToDir(vec2 uv){ float lon = (uv.x - 0.5) * 6.2831853, lat = (uv.y - 0.5) * 3.1415927; return vec3(cos(lat) * cos(lon), cos(lat) * sin(lon), sin(lat)); }
 vec4 sampleSph(sampler2D t, vec3 n, float du){
@@ -97,11 +97,12 @@ function imageData(image) {
 export async function loadEarth(tierKey, base = 'textures/') {
   const L = new THREE.TextureLoader();
   const load = (f, srgb) => L.loadAsync(base + f).then(t => { t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = THREE.RepeatWrapping; t.minFilter = THREE.LinearFilter; t.generateMipmaps = false; return t; });
-  const [day, water, night, daySmall] = await Promise.all([
+  const [day, water, night, daySmall, clouds] = await Promise.all([
     load(tierKey === 'high' ? 'earth_day_4096.jpg' : 'earth_day_2048.jpg', true), load('earth_water_2048.png', false), load('earth_night_2048.jpg', true),
     tierKey === 'high' ? load('earth_day_2048.jpg', true) : null,
+    load('earth_clouds_2048.jpg', false).catch(() => null),   // 없으면 코드로 만든 구름
   ]);
-  return { day, water, night, dayImg: imageData((daySmall || day).image), waterImg: imageData(water.image) };
+  return { day, water, night, clouds, dayImg: imageData((daySmall || day).image), waterImg: imageData(water.image) };
 }
 
 // 행성 표면·구름 무늬를 시작할 때 한 번만 텍스처로 구워 둔다 (매 프레임 잡음 계산을 피해 휴대폰에서도 가볍게)
@@ -109,10 +110,10 @@ function bakePlanet(renderer, size, oct, earth) {
   const mk = () => new THREE.WebGLRenderTarget(size, size / 2, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, wrapS: THREE.RepeatWrapping, wrapT: THREE.ClampToEdgeWrapping, depthBuffer: false });
   const surf = mk(), cloud = mk();
   const mat = new THREE.ShaderMaterial({
-    uniforms: { uMode: { value: 0 }, uOct: { value: oct }, uNasa: { value: earth ? 1 : 0 }, uRot: { value: EARTH_ROT }, uDay: { value: earth ? earth.day : null }, uWater: { value: earth ? earth.water : null }, uNight: { value: earth ? earth.night : null } },
+    uniforms: { uMode: { value: 0 }, uOct: { value: oct }, uNasa: { value: earth ? 1 : 0 }, uRot: { value: EARTH_ROT }, uDay: { value: earth ? earth.day : null }, uWater: { value: earth ? earth.water : null }, uNight: { value: earth ? earth.night : null }, uClouds: { value: earth ? earth.clouds : null }, uReal: { value: earth && earth.clouds ? 1 : 0 } },
     vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
     fragmentShader: `${NOISE}${SURFACE}${SPH}
-uniform int uMode; uniform int uNasa; uniform mat3 uRot; uniform sampler2D uDay; uniform sampler2D uWater; uniform sampler2D uNight; varying vec2 vUv;
+uniform int uMode; uniform int uNasa; uniform mat3 uRot; uniform sampler2D uDay; uniform sampler2D uWater; uniform sampler2D uNight; uniform sampler2D uClouds; uniform int uReal; varying vec2 vUv;
 void main(){
   vec3 n = uvToDir(vUv);
   vec2 e = dirToUv(uRot * n);
@@ -126,7 +127,9 @@ void main(){
     float cov = fbm(n * 6.0, uOct) + (big - 0.5) * 0.55 + smoothstep(0.997, 1.0, n.y) * 0.14;
     float city = smoothstep(0.70, 0.82, vnoise(n * 220.0)) * smoothstep(0.45, 0.65, fbm(n * 9.0, 3));
     if (uNasa == 1) { vec3 nl = texture2D(uNight, e).rgb; city = smoothstep(0.18, 0.6, dot(nl, vec3(0.5, 0.4, 0.1))) * (1.0 - texture2D(uWater, e).r * 0.8); }
-    gl_FragColor = vec4(smoothstep(0.62, 0.80, cov), city, 0.0, 1.0);
+    float cl = smoothstep(0.62, 0.80, cov);
+    if (uReal == 1) { float k = texture2D(uClouds, e).r; cl = clamp(smoothstep(0.10, 0.92, k + (fbm(n * 60.0, 3) - 0.5) * 0.16 * smoothstep(0.1, 0.4, k)), 0.0, 1.0); }   // 실제 구름 사진 + 잔무늬
+    gl_FragColor = vec4(cl, city, 0.0, 1.0);
   }
 }`,
     depthTest: false, depthWrite: false,
@@ -144,9 +147,12 @@ void main(){
   return { surf, cloud };
 }
 
+// 지구를 비추는 햇빛 방향. 달로 오가는 먼 우주에서는 지구의 밤 쪽만 보이는 날에도
+// 아폴로 11호 때처럼 반 넘게 밝은 지구가 보이도록 카메라 쪽으로 조금 돌림 (가까이서는 실제 방향)
+const EARTH_SUN = new THREE.Vector3().copy(SUN_DIR), PHASE_MAX = 1.15, eV = new THREE.Vector3(), eQ = new THREE.Vector3();
 function planetMaterial(baked) {
   return new THREE.ShaderMaterial({
-    uniforms: { uSun: { value: SUN_DIR }, uSurf: { value: baked.surf.texture }, uCloud: { value: baked.cloud.texture }, uRim: { value: 1 }, uHaze: { value: 0 }, uHazeDist: { value: 60000 }, uHazeColor: { value: new THREE.Color() } },
+    uniforms: { uSun: { value: EARTH_SUN }, uSurf: { value: baked.surf.texture }, uCloud: { value: baked.cloud.texture }, uRim: { value: 1 }, uHaze: { value: 0 }, uHazeDist: { value: 60000 }, uHazeColor: { value: new THREE.Color() } },
     vertexShader: `${LOGV}
 varying vec3 vN; varying vec3 vW;
 void main(){ vN = normalize(position); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w;
@@ -165,17 +171,19 @@ void main(){
   float dist = length(cameraPosition - vW);
   alb *= mix(1.0, 0.82 + 0.36 * vnoise(n * 2600.0), (1.0 - water) * (1.0 - smoothstep(20000.0, 120000.0, dist)));
   vec3 Vd = normalize(cameraPosition - vW);
+  float far = uRim * smoothstep(40000.0, 160000.0, dist);                          // 우주에서 본 바다는 짙은 남색, 땅은 옅은 공기에 조금 바램
+  alb = mix(alb, mix(mix(alb, vec3(dot(alb, vec3(0.3, 0.6, 0.1))), 0.18) * 1.15, vec3(0.006, 0.022, 0.060) + alb * 0.22, water), far);
   float ndl = dot(n, uSun);
   vec3 sunCol = vec3(1.0, 0.96, 0.90) * 3.2;
   vec3 tint = mix(vec3(1.0, 0.45, 0.25), vec3(1.0), smoothstep(0.0, 0.35, ndl));
   vec3 col = alb * (sunCol * tint * max(ndl, 0.0) + vec3(0.015, 0.02, 0.035));
   vec3 H = normalize(uSun + Vd);
-  col += water * sunCol * tint * pow(max(dot(n, H), 0.0), 90.0) * 0.5 * step(0.0, ndl);
+  col += water * sunCol * tint * pow(max(dot(n, H), 0.0), mix(90.0, 45.0, far)) * mix(0.5, 0.07, far) * step(0.0, ndl);
   float day = smoothstep(-0.08, 0.15, ndl);
   float city = (1.0 - water) * sampleSph(uCloud, n, 0.0).g;
   col += vec3(1.0, 0.62, 0.28) * city * 0.35 * (1.0 - day);
   float fres = pow(1.0 - max(dot(n, Vd), 0.0), 3.0);
-  col = mix(col, vec3(0.22, 0.45, 1.0) * (0.04 + 1.6 * max(ndl + 0.15, 0.0)), fres * 0.8 * uRim);
+  col = mix(col, vec3(0.22, 0.45, 1.0) * (0.04 + 1.6 * max(ndl + 0.15, 0.0)), fres * 0.62 * uRim);
   col = mix(col, uHazeColor, (1.0 - exp(-dist / uHazeDist)) * uHaze);
   gl_FragColor = vec4(col, 1.0);
   ${OUT}
@@ -185,7 +193,7 @@ void main(){
 
 function cloudMaterial(baked) {
   return new THREE.ShaderMaterial({
-    uniforms: { uSun: { value: SUN_DIR }, uCloud: { value: baked.cloud.texture }, uTime: { value: 0 }, uHaze: { value: 0 }, uHazeDist: { value: 60000 }, uHazeColor: { value: new THREE.Color() }, uShell: { value: 1 }, uCover: { value: 1 } },
+    uniforms: { uSun: { value: EARTH_SUN }, uCloud: { value: baked.cloud.texture }, uTime: { value: 0 }, uHaze: { value: 0 }, uHazeDist: { value: 60000 }, uHazeColor: { value: new THREE.Color() }, uShell: { value: 1 }, uCover: { value: 1 } },
     vertexShader: `${LOGV}
 varying vec3 vN; varying vec3 vW;
 void main(){ vN = normalize(position); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w;
@@ -254,23 +262,29 @@ void main(){
   });
 }
 
+// 우주에서 본 대기 띠: 눈길이 지표 위 몇 m를 스치는지 재서, 땅에 붙은 얇은 층이 가장 밝고 위로 갈수록 사라지게
 function atmosMaterial() {
   return new THREE.ShaderMaterial({
-    uniforms: { uSun: { value: SUN_DIR }, uAlpha: { value: 1 } },
+    uniforms: { uSun: { value: EARTH_SUN }, uAlpha: { value: 1 }, uR: { value: PLANET.R } },
     vertexShader: `${LOGV}
-varying vec3 vN; varying vec3 vW;
-void main(){ vN = normalize(position); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w;
+varying vec3 vW; varying vec3 vC;
+void main(){ vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; vC = modelMatrix[3].xyz; gl_Position = projectionMatrix * viewMatrix * w;
 #include <logdepthbuf_vertex>
 }`,
     fragmentShader: `${LOGF}
-uniform vec3 uSun; uniform float uAlpha; varying vec3 vN; varying vec3 vW;
+uniform vec3 uSun; uniform float uAlpha; uniform float uR; varying vec3 vW; varying vec3 vC;
 void main(){
 #include <logdepthbuf_fragment>
-  vec3 n = normalize(vN), Vd = normalize(cameraPosition - vW);
-  float rim = pow(1.0 - abs(dot(n, Vd)), 4.0);
-  float day = max(dot(n, uSun) + 0.35, 0.0);
-  vec3 col = vec3(0.25, 0.52, 1.0) * rim * day * 2.2;
-  gl_FragColor = vec4(col * uAlpha, 1.0);
+  vec3 rd = normalize(vW - cameraPosition), oc = vC - cameraPosition;
+  vec3 q = rd * dot(oc, rd) - oc;                       // 지구 중심에서 눈길까지 가장 가까운 점
+  float h = max(0.0, length(q) - uR), px = fwidth(h);
+  float hs = max(5200.0, px * 0.9);                     // 아주 멀리서는 한 화소보다 얇아지지 않게
+  float a = exp(-h / hs) * min(1.0, 5200.0 / hs * 1.6) * (1.0 - smoothstep(45000.0, 65000.0, h));
+  float ndl = dot(normalize(q), uSun);
+  float day = smoothstep(-0.18, 0.25, ndl), dusk = smoothstep(-0.22, -0.02, ndl) * (1.0 - smoothstep(0.0, 0.28, ndl));
+  vec3 col = mix(vec3(0.16, 0.42, 1.0), vec3(0.55, 0.78, 1.0), exp(-h / (hs * 0.5)));
+  col = mix(col, vec3(1.0, 0.45, 0.16), dusk * 0.75 * exp(-h / (hs * 0.8)));
+  gl_FragColor = vec4(col * a * max(day, dusk * 0.6) * 1.5 * uAlpha, 1.0);
   ${OUT}
 }`,
     side: THREE.BackSide, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
@@ -608,7 +622,7 @@ export class World {
       this.rain.frustumCulled = false; this.rainPts = new Float32Array(R * 3).map(() => (Math.random() - 0.5) * 80);
       toFx(this.rain); this.scene.add(this.rain);
     }
-    if (this.cloudShell) this.cloudShell.material.uniforms.uCover.value = 0.35 + cov * 0.75;
+    this.coverBase = 0.35 + cov * 0.75; if (this.cloudShell) this.cloudShell.material.uniforms.uCover.value = this.coverBase;
   }
 
   // 번개 줄기 (배경 효과·로켓 낙뢰)
@@ -676,6 +690,12 @@ export class World {
     }
     this.planet.material.uniforms.uRim.value = Math.min(1, Math.max(0, (camAlt - 8000) / 30000));
     this.cloudShell.material.uniforms.uTime.value = this.time;
+    EARTH_SUN.copy(SUN_DIR);
+    if (!mapMode && camAlt > 400000) {
+      const c = eV.copy(camera.position).sub(this.planet.getWorldPosition(eQ)).normalize(), ang = c.angleTo(SUN_DIR);
+      if (ang > PHASE_MAX) { const ax = eQ.crossVectors(SUN_DIR, c); if (ax.lengthSq() > 1e-8) EARTH_SUN.applyAxisAngle(ax.normalize(), (ang - PHASE_MAX) * Math.min(1, (camAlt - 400000) / 900000)); }
+    }
+    if (this.coverBase != null) this.cloudShell.material.uniforms.uCover.value = this.coverBase + (Math.max(1, this.coverBase) - this.coverBase) * (mapMode ? 1 : Math.max(0, Math.min(1, (camAlt - 60000) / 200000)));   // 멀리서는 지구 전체의 구름
     this.atmos.material.uniforms.uAlpha.value = mapMode ? 1 : Math.max(0, Math.min(1, (camAlt - 25000) / 50000));
 
     // 땅에 깔린 안개: 고도 약 150 m부터 옅어져 500 m 위에서는 맑음

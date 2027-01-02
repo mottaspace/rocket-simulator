@@ -550,6 +550,8 @@ export function buildRocket(design, quality, opt = {}) {
   return { group, height: topY, nozzles, parts, coreR: RAD * (WS.length ? WS[WS.length - 1].b : 1) };
 }
 
+export { mat, S as stdMat, cyl, bell };
+
 // 바퀴 내리기 (0 = 접힘, 1 = 다 내려옴)
 export function setGear(group, t) {
   group.traverse(o => { if (o.userData.gear) { o.visible = t > 0.02; o.scale.set(Math.max(0.02, t), 1, 1); } });

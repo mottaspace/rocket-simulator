@@ -116,7 +116,14 @@ body.mode-build .mission-chip.fl, body.mode-flight .mission-chip.bd { display: n
 /* ISS 랑데부·도킹 */
 .target-chip { position: absolute; left: 50%; transform: translateX(-50%); top: calc(92px + var(--safe-t)); max-width: min(94%, 560px); padding: 5px 12px; border-radius: 999px; background: rgba(20,27,49,.9); border: 1px solid #ffd27a; color: #ffe7b0; font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; z-index: 3; }
 .target-chip.close { border-color: #36c27a; color: #b6f5d2; }
-.target-chip[hidden], .rcs-pad[hidden], #issBtn[hidden] { display: none; }
+.target-chip[hidden], .rcs-pad[hidden], #issBtn[hidden], #moonBtn[hidden] { display: none; }
+.stage { white-space: pre-line; line-height: 1.15; }
+@media (max-width: 600px) { .target-chip.trip { left: 8px; transform: none; max-width: calc(100% - 78px); white-space: normal; border-radius: 12px; padding: 3px 10px; font-size: 11px; line-height: 1.25; top: calc(90px + var(--safe-t)); text-align: left; } .moon-trip .hud-grid b { font-size: 11.5px; letter-spacing: -.4px; } }
+.stage.fire { background: linear-gradient(#ffb02e, #ff5a1f); color: #fff; animation: firePulse .8s infinite alternate; }
+@keyframes firePulse { to { box-shadow: 0 0 0 10px rgba(255, 120, 40, .28); } }
+@media (prefers-reduced-motion: reduce) { .stage.fire { animation: none; } }
+.trip-plan { margin: 6px 0; padding-left: 20px; line-height: 1.6; }
+.olabel.moon { color: #eef1fa; }
 .rcs-pad { position: absolute; right: 70px; bottom: calc(150px + var(--safe-b, 0px)); display: grid; grid-template-columns: repeat(3, 52px); gap: 4px; z-index: 3; }
 .rcs-pad button { height: 38px; padding: 0; font-size: 12px; background: rgba(20,27,49,.9); }
 .rcs-pad button.on { background: #ffb020; color: #1a1000; }
@@ -154,3 +161,15 @@ body.mode-build .mission-chip.fl, body.mode-flight .mission-chip.bd { display: n
 @media (max-width: 600px) { .progress { width: 130px; top: calc(126px + var(--safe-t)); } .pg-head { padding: 5px 7px; font-size: 11.5px; } .progress:not(.mini) .pg-head b { font-size: 11.5px; } .pg-t { font-size: 0; } .pg-t::after { content: '진행'; font-size: 11.5px; } .pg-list li { gap: 5px; font-size: 11.5px; } .pg-note { display: none; } .pg-list li.cur .pg-l { padding: 1px 5px; margin-left: -4px; } }
 .flog { list-style: none; margin: 8px 0; padding: 0; } .flog li { display: grid; grid-template-columns: 58px 1fr; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; line-height: 1.45; } .flog time { color: #ffd27a; font-variant-numeric: tabular-nums; } .flog .bad { color: #ff9a9a; } .flog small { display: block; color: var(--ink-2); font-size: 12.5px; white-space: pre-line; }
 #toast { z-index: 4; }
+/* 달 착륙·귀환 중에는 쓰지 않는 자세 단추를 숨김 */
+.moon-land .sas button:not(#moonBtn) { display: none; }
+/* 아폴로 11호 교신 자막 */
+.radio { position: absolute; left: 50%; bottom: calc(212px + var(--safe-b)); transform: translateX(-50%); width: max-content; max-width: min(560px, 56vw); padding: 8px 14px 9px; border-radius: 12px; background: rgba(6,10,20,.82); border: 1px solid rgba(127,216,255,.35); text-align: center; pointer-events: none; z-index: 3; }
+.radio.top { bottom: auto; top: calc(196px + var(--safe-t)); }
+.radio[hidden] { display: none; }
+.radio b { font-size: 12px; color: #7fd8ff; font-weight: 700; }
+.radio p { margin: 2px 0 0; font-size: 16px; line-height: 1.4; color: #fff; word-break: keep-all; }
+.radio small { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.35; color: var(--ink-2); }
+.radio small:empty { display: none; }
+@media (max-width: 600px) { .radio { max-width: calc(100% - 172px); left: calc(50% + 4px); bottom: calc(250px + var(--safe-b)); padding: 6px 10px 7px; } .radio p { font-size: 14px; } .radio small { font-size: 10.5px; } }
+@media (max-width: 600px) { .radio.top { top: calc(150px + var(--safe-t)); bottom: auto; left: calc(50% + 62px); max-width: calc(100% - 190px); } }

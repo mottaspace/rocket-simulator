@@ -150,6 +150,50 @@ export const MISSIONS = [
     ],
     progress: c => !c.cargo ? (c.docked ? '화물을 옮기는 중' : 'ISS에 도킹해 화물을 전달하세요') : c.rk.rolling ? '활주로 감속 중' : '분리한 뒤 [🛬 귀환]으로 활주로에 내리세요',
   },
+  {
+    id: 'moonOrbit', icon: '🌙', title: '달을 향해', goal: '달까지 날아가 달 궤도에 들어가기', free: true, target: 'moon',
+    learn: '달로 갈 때는 지금 달이 있는 곳이 아니라, 도착할 때 달이 와 있을 곳을 겨누어 떠나요. 달에 닿으면 엔진으로 속도를 줄여야 달이 붙잡아 줘요.',
+    rec: 'real:saturn',
+    done: c => c.lunar.orbit,
+    bonus: [
+      { text: '출발 점화를 직접, 오차 3초 안에 누르기', ok: c => c.lunar.tliErr != null && c.lunar.tliErr <= 3 },
+      { text: '감속 점화를 직접, 오차 3초 안에 누르기', ok: c => c.lunar.loiErr != null && c.lunar.loiErr <= 3 },
+    ],
+    progress: c => c.onMoon ? '달 중력권! 감속 점화를 준비하세요' : c.lunar.tli ? '달로 날아가는 중' : c.rk.orbited ? '출발 점화를 기다리는 중' : '[자동]으로 지구 궤도에 오르세요',
+  },
+  {
+    id: 'moonLand', icon: '🌕', title: '고요의 바다에 착륙', goal: '착륙선으로 달에 내려 걸어 보기', free: true, target: 'moon',
+    learn: '달에는 공기가 없어 낙하산을 쓸 수 없어요. 처음부터 끝까지 엔진의 힘으로만 속도를 줄여야 해요. 연료가 바닥나기 전에 평평한 곳을 찾는 것이 가장 어려웠어요.',
+    rec: 'real:saturn',
+    done: c => c.lunar.landed && c.lunar.step,
+    bonus: [
+      { text: '마지막 하강 때 조이스틱으로 직접 내릴 곳 고르기', ok: c => !!c.lunar.manual },
+      { text: '달 표면에서 할 일을 모두 마치기', ok: c => c.lunar.tasks > 0 && c.lunar.tasks >= c.lunar.total },
+    ],
+    progress: c => c.lunar.landed ? '착륙 성공! 달에 첫발을 내디디세요' : c.lunar.pdi ? '동력 하강 중' : c.lunar.orbit ? '[착륙 시작]을 누르세요' : c.lunar.tli ? '달로 날아가는 중' : '달 궤도까지 먼저 가세요',
+  },
+  {
+    id: 'moonHome', icon: '🌏', title: '달에서 집으로', goal: '달에 내렸다가 지구로 무사히 돌아오기', free: true, target: 'moon',
+    learn: '높이 110 m인 새턴 5에서 지구로 돌아온 것은 작은 사령선뿐이에요. 쓸모를 다한 부분을 차례로 버렸기 때문에 달까지 다녀올 수 있었어요.',
+    rec: 'real:saturn',
+    done: c => c.lunar.landed && c.lunar.home && c.rk.state === 'landed',
+    bonus: [
+      { text: '월석을 가지고 돌아오기', ok: c => c.lunar.samples > 0 },
+      { text: '이륙과 귀환 점화를 모두 직접, 오차 3초 안에 누르기', ok: c => c.lunar.ascErr != null && c.lunar.ascErr <= 3 && c.lunar.teiErr != null && c.lunar.teiErr <= 3 },
+    ],
+    progress: c => c.lunar.tei ? '지구로 돌아가는 중' : c.lunar.redocked ? '지구로 떠날 준비' : c.lunar.ascended ? '모선을 따라가는 중' : c.lunar.landed ? '탐사를 마치고 이륙하세요' : '먼저 달에 착륙하세요',
+  },
+  {
+    id: 'moonN1', icon: '🚩', title: '만약 N1이 성공했다면', goal: 'N1으로 달에 내렸다가 지구로 돌아오기', free: true, target: 'moon',
+    learn: '소련도 사람을 달에 보내려 했어요. 하지만 N1은 1969~1972년 네 번 모두 1단에서 실패했고, 계획은 1976년에 끝났어요. 이 미션은 실제로 일어나지 않은 “만약”의 이야기예요.',
+    rec: 'real:n1',
+    done: c => c.real === 'n1' && c.lunar.landed && c.lunar.home && c.rk.state === 'landed',
+    bonus: [
+      { text: '마지막 하강 때 조이스틱으로 직접 내릴 곳 고르기', ok: c => !!c.lunar.manual },
+      { text: '달 표면에서 할 일을 모두 마치기', ok: c => c.lunar.tasks > 0 && c.lunar.tasks >= c.lunar.total },
+    ],
+    progress: c => c.real !== 'n1' ? 'N1 로켓으로 도전하세요' : c.lunar.tei ? '지구로 돌아가는 중' : c.lunar.landed ? '탐사를 마치고 돌아가세요' : c.lunar.orbit ? '[착륙 시작]을 누르세요' : '달 궤도까지 먼저 가세요',
+  },
 ];
 
 const KEY = 'rocket3d.missions';
@@ -159,7 +203,7 @@ export function saveStars(id, stars) {
   if ((p[id] || 0) < stars) { p[id] = stars; try { localStorage.setItem(KEY, JSON.stringify(p)); } catch (e) { /* 저장 불가 */ } }
   return p;
 }
-export function unlocked(i, prog = loadProgress()) { return i === 0 || (prog[MISSIONS[i - 1].id] || 0) >= 1; }
+export function unlocked(i, prog = loadProgress()) { return i === 0 || !!MISSIONS[i].free || (prog[MISSIONS[i - 1].id] || 0) >= 1; }
 export function totalStars(prog = loadProgress()) { return Object.values(prog).reduce((a, b) => a + b, 0); }
 
 // 별 계산: 목표 성공 = 1개, 보너스마다 +1

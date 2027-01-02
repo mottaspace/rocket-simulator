@@ -15,13 +15,21 @@ import { GlideHome, GLIDE_LABEL } from './glide.js';
 import { Builder } from './builder.js';
 import { TIMES, setSunDirection, buildEnvs, LightRig, buildGuideLights } from './lighting.js';
 import { RocketSound } from './sound.js';
+import { Radio } from './radio.js';
+import { CLIPS, cues } from './apollo.js';
 import { MISSIONS, evaluate, loadProgress, saveStars, unlocked, totalStars } from './missions.js';
-import { ProgressBar } from './progress.js';
+import { ProgressBar, landingSteps, returnSteps } from './progress.js';
+import { MOON, MOON_NORMAL, moonState, coast } from './moon.js';
+import { MoonTrip } from './moontrip.js';
+import { MoonView } from './moonview.js';
+import { Landing, KIT } from './landing.js';
+import { MoonBase } from './moonbase.js';
+import { buildView, buildPiece, buildAstronaut, poseAstronaut } from './lander.js';
 
 const { PARTS } = window.Parts;
 const $ = id => document.getElementById(id);
 const fmtN = (n, d = 0) => Number(n).toLocaleString('ko-KR', { maximumFractionDigits: d, minimumFractionDigits: d });
-const fmtDist = m => !isFinite(m) ? '∞' : Math.abs(m) >= 10000 ? fmtN(m / 1000, 1) + ' km' : fmtN(Math.round(m)) + ' m';
+const fmtDist = m => !isFinite(m) ? '∞' : Math.abs(m) >= 10000 ? fmtN(m / 1000, Math.abs(m) >= 1e6 ? 0 : 1) + ' km' : fmtN(Math.round(m)) + ' m';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
@@ -50,7 +58,7 @@ const env = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 
 const scene = new THREE.Scene();
 scene.environment = env;
 scene.fog = new THREE.Fog(0x8fb0d8, 4000, 90000);
-const camera = new THREE.PerspectiveCamera(55, 1, 0.5, 2e8);
+const camera = new THREE.PerspectiveCamera(55, 1, 0.5, 5e8);
 const hemi = new THREE.HemisphereLight(0xbcd4ff, 0x2a3320, 0.35);
 const sun = new THREE.DirectionalLight(0xfff4e6, 3.0);
 sun.shadow.mapSize.set(2048, 2048);
@@ -87,6 +95,68 @@ function makeLine(color, opacity) {
   l.frustumCulled = false; return l;
 }
 const orbitLine = makeLine(0x5ab0ff, 1); scene.add(orbitLine);
+// ───────── 달 ─────────
+const moonView = new MoonView(scene, renderer), MOON_BAKE = { high: 4096, medium: 2048, low: 1024 };
+const moonLine = makeLine(0xb9bfd0, 0.45), pathLine = makeLine(0xffe08a, 0.95), moonDot = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTex, depthTest: true, fog: false, color: 0xdfe3ee })), ghost = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTex, depthTest: false, fog: false, color: 0xffe08a, transparent: true, opacity: 0.55 }));
+scene.add(moonLine, pathLine, moonDot, ghost); moonLine.visible = pathLine.visible = moonDot.visible = ghost.visible = false;
+let radio = null;   // 아폴로 11호 교신 (sound를 만든 뒤 채움)
+let trip = null, tripAuto = true, moonPath = null, moonPathAt = 0;
+// 달 착륙: land = 착륙 안내(끝나도 화면용으로 남김), base = 착륙지 지형, mate = 모선 모형
+let land = null, base = null, mate = null, walker = null, lastRank = 0;
+function clearLanding() {
+  if (base) base.dispose(); if (mate) scene.remove(mate.group); if (walker) rocketGroup.remove(walker);
+  land = base = mate = walker = null; lastRank = 0; if (radio) { radio.reset(); if (rk && rk.kit && targetMoon) radio.preload(); }
+}
+function startLanding() {
+  if (!rk || !rk.kit || !rk.onMoon || land) return;
+  map = false; $('mapBtn').classList.remove('on');
+  land = trip = new Landing(rk, { sun: () => [SUN_DIR.x, SUN_DIR.y, SUN_DIR.z], water: d => !world.earth || world.isWater(V.norm(d)) });
+  rk.terrain = rel => { const h = V.len(rel) - MOON.R; return h > 12000 ? h : land.site.local(rel, land.site.axes(rk.clock)).h; };
+  base = new MoonBase(scene, land.site, moonView, tierKey); tripAuto = true; setSasUi('moon');
+  progress.chapter('달 착륙 단계', landingSteps(rk, land));
+}
+// 달 위의 북쪽을 기준으로 세움 (착륙선의 사다리는 서쪽)
+function orientMoon(obj, fwd) {
+  const Y = v3(fwd), N = v3(land.site.axes(rk.clock).N), X = new THREE.Vector3().crossVectors(Y, N); if (X.lengthSq() < 1e-4) return;
+  X.normalize(); tmpM.makeBasis(X, Y, new THREE.Vector3().crossVectors(X, Y)); obj.quaternion.setFromRotationMatrix(tmpM);
+}
+function updateLanding(dt) {
+  if (!land) return;
+  base.update(land, rk, camera, dt, map);
+  if (land.alarm) { land.alarm = false; [0, 260, 520].forEach(t => setTimeout(() => sound.beep(t > 500), t)); }
+  // 모선
+  const m = land.mate;
+  if (m && !mate) { const ids = m.segs.reduce((a, s) => s.ids.concat(a), []); mate = buildRocket({ stack: ids, radial: [], livery: design.livery }, tierKey); scene.add(mate.group); }
+  if (!m && mate) { scene.remove(mate.group); mate = null; }
+  if (mate) {
+    const p = V.sub(V.add(moonState(rk.clock).pos, land.mateAt(rk.clock)[0]), rk.pos), d = V.len(p); mate.group.visible = !map && d < 60000; mate.group.position.set(...p); orientMoon(mate.group, m.fwd);
+    if (map ? mapMode === 2 : d > 40 && !['landed', 'eva'].includes(land.phase)) addLabel(p, 'iss', '🛰 ' + land.K.mother + (map ? '' : ' ' + fmtDist(d)));
+  }
+  if (map && mapMode === 2) { const A = land.site.axes(rk.clock); addLabel(V.sub(V.add(A.M.pos, V.mul(A.U, MOON.R)), rk.pos), 'mine', '⚑ ' + land.site.name); }
+  // 우주 유영
+  const w = land.walk; if (w != null && !walker) { walker = buildAstronaut('lk'); rocketGroup.add(walker); } if (walker) {
+    walker.visible = w != null; if (w != null) { const h = rocketModel.height, y0 = rk.view === 'lok+lk' ? 4.6 : h - 2.1, y1 = rk.view === 'lok+lk' ? 2.7 : h - 0.7; walker.position.set(0.95, y0 + (y1 - y0) * w, 0); walker.rotation.y = Math.PI; poseAstronaut(walker, { gait: performance.now() / 500, move: 0.5 }, true); }
+  }
+  if (rk.lunar.ascended && !lastRank) { lastRank = 1; progress.chapter('지구 귀환 단계', returnSteps(rk, land)); }
+  // 바다에 내려앉을 때는 해수면까지
+  if (land.phase === 'chute' && rk.state === 'flying') rk.floor = world.isWater(V.norm(rk.pos)) ? -30 : 0;
+  if (rk.state === 'landed' && rk.floor && !land.splash) {
+    land.splash = true; const hz = horizon(rk.pos), L = [];
+    for (let i = 0; i < 46; i++) { const a = Math.random() * 6.28, s = 1.5 + Math.random() * 4, d = V.add(V.mul(hz.north, Math.cos(a)), V.mul(hz.east, Math.sin(a))); L.push([V.sub(V.add(rk.pos, V.mul(d, 0.8)), [0, PLANET.R, 0]), V.add(V.mul(d, s), V.mul(hz.up, 2 + Math.random() * 5)), 1 + Math.random() * 1.4, 0.22]); }
+    world.steam(L); sound.boom(0.7, 1); toast('🌊 바다에 내려앉았어요! 모두 무사히 돌아왔어요.', false, 4000);
+  }
+}
+// 이대로 날아갈 때의 길 (지구 기준). 달에 가장 가까워지는 곳까지
+function predictPath() {
+  const pts = [], s = { pos: rk.pos, vel: rk.vel, body: rk.body, clock: rk.clock }, t0 = s.clock; let peri = null, best = Infinity, r0 = 0;
+  coast(s, 230000, (p, v, body, t) => {
+    pts.push(p); const M = moonState(t), rm = V.sub(p, M.pos), d = V.len(rm), r = V.len(p);
+    if (body === 'moon') { if (d < best) { best = d; peri = { t, moon: M.pos, alt: d - MOON.R }; } else if (d > best * 1.02 + 2000) return false; }
+    else if (pts.length > 8 && r < r0 && r < MOON.D * 0.5) return false;   // 지구로 다시 떨어지는 길은 꼭대기까지만
+    r0 = r; return pts.length < 900;
+  });
+  return { pts, peri, t0 };
+}
 
 // ───────── 분리된 부품 낙하 지점 (빨간 ✕ + 낙하 예상 구역 원) ─────────
 const impactTex = (() => {
@@ -240,6 +310,7 @@ function satView(s) {
 
 // ───────── 상태 ─────────
 let mode = 'build';
+let targetMoon = store.get('rocket3d.target', 'free') === 'moon';
 let targetISS = store.get('rocket3d.target', 'free') === 'iss', rdv = null, docked = false, rcsDir = null, glide = null;
 let rk = null, design = null, designName = '', autopilot = null, ended = false, map = false, warpIdx = 0, lastEvent = 0, shipSatId = null;
 const WARPS = [1, 2, 4, 10, 50, 200];
@@ -259,12 +330,14 @@ function setMode(m) {
 }
 
 function rebuildModel() {
+  if (walker && rocketGroup !== walker.parent) walker = null;
   if (rocketModel) { rocketGroup.remove(rocketModel.group); rocketModel.group.traverse(o => o.geometry && o.geometry.dispose()); }
   flames.forEach(f => rocketGroup.remove(f)); flames = [];
   if (rk.isSatellite && rk.deployedSat && rk.deployedSat.ok) {
     const type = PARTS[rk.segs[0].ids.find(id => PARTS[id].kind === 'sat')].sat;
     rocketModel = { group: buildSatellite(type, 24, true), height: 2.2, nozzles: [] };
-  } else rocketModel = buildRocket(rk.parts, tierKey, { name: designName, balloonUp: rk.balloon === 'rising', sailOpen: rk.sailOpen, fairing: rk.fairing !== 'off' });
+  } else if (rk.view) rocketModel = buildView(rk, tierKey);
+  else rocketModel = buildRocket(rk.parts, tierKey, { name: designName, balloonUp: rk.balloon === 'rising', sailOpen: rk.sailOpen, fairing: rk.fairing !== 'off' });
   modelSail = rk.sailOpen; modelBalloon = rk.balloon;
   // 가운데 산소통들의 위치 (서리·김·얼음 조각이 나오는 곳)
   frostTanks = []; rocketModel.group.updateMatrixWorld(true);
@@ -306,6 +379,7 @@ function fitPadToRocket() {
   world.fitPad(rocketModel.height, rocketModel.coreR || 0.625, Math.min(rMax, 3.5));
 }
 
+let plasma = null, canopy3 = null;   // 달에서 돌아온 사령선의 낙하산 세 개
 let modelSail = false, modelBalloon = 'none', lastStrike = -1;
 function startFlight(d, name) {
   if (simClock == null) simClock = Date.now() + clockExtra;
@@ -328,11 +402,16 @@ function startFlight(d, name) {
   countdown = null; ignT = -1; wasIgnited = false;
   mstate = { auto: false, sat: null, maxAp: 0, doneShown: false, stars: 0, docked: false, cargo: false };
   rdv = null; docked = false; rcsDir = null; glide = null;
+  trip = null; tripAuto = true; moonPath = null; rk.clock = simClock; rk.rails = targetMoon; clearLanding();
+  // 달 탐사를 떠나는 새턴 5와 N1은 처음부터 착륙선을 싣고 감
+  if (targetMoon && (design.real === 'saturn' || design.real === 'n1')) { rk.kit = design.real === 'n1' ? 'lk' : 'lm'; rk.cargo = KIT[rk.kit].mass + (KIT[rk.kit].dMass || 0); }
+  if (targetMoon) moonView.loadPhoto(tierKey === 'high');
+  if (targetMoon) moonView.ensure(MOON_BAKE[tierKey], tierKey !== 'low'); else if (!moonView.size) moonView.ensure(1024, false);
   gearT = 0; chuteT = 0; chuteGone = 0; tdShown = false;
   cam.dist = Math.max(30, rocketModel.height * 2.6); cam.el = 0.12; cam.az = 0.5;
   flightLog = []; $('toast').classList.remove('show');
   setMode('flight');
-  progress.reset(rk, () => ({ iss: targetISS || !!rdv, docked: !!mstate.docked }));
+  progress.reset(rk, () => ({ iss: targetISS || !!rdv, docked: !!mstate.docked, moon: targetMoon }));
 }
 
 // ───────── 발사 전 브리핑 (날씨·발사 기준) ─────────
@@ -348,20 +427,45 @@ function briefing(d, name) {
         `<p class="${go ? 'pass' : 'fail'}">${go ? '✔ 발사 가능 (GO)' : '⚠ 기준을 넘었어요 (NO-GO). 실제라면 발사를 미뤄요. 그래도 도전할 수 있지만 위험해요!'}</p>` +
         '<p class="muted">' + ({ wet: '비가 막 그쳐 발사장 바닥이 젖어 있어요. 물웅덩이에 비친 로켓과 불꽃을 찾아보세요.', fog: '땅에 안개가 깔려 앞이 잘 안 보여요. 안개는 땅에 내려앉은 구름이에요. 조명 빛이 물방울에 흩어져 빛줄기가 보여요.', clear: '바람이 약하고 맑아요.', cloudy: '구름층을 뚫고 올라가요. 실험실이 있으면 구름 속 물방울을 채집할 수 있어요.', windy: '강한 옆바람과 제트기류! 발사탑에 부딪히거나, 날개가 없으면 자세가 흔들릴 수 있어요.', storm: '비와 번개! 번개를 맞으면 장치가 잠시 멈출 수 있어요(아폴로 12호처럼).' }[w.key]) + '</p>'
         : '<p class="muted">발사할 때 날씨가 무작위로 정해져요.</p>') +
-      '<b>비행 목표</b><div class="qrow" id="trow"><button data-t="free" class="' + (targetISS ? '' : 'on') + '">🚀 자유 비행</button><button data-t="iss" class="' + (targetISS ? 'on' : '') + '">🛰 ISS 랑데부·도킹</button></div>' +
-      '<b>🛰 국제우주정거장 발사 창</b><div class="iss-win ' + (launchWindow(uniNow()).open ? 'open' : '') + '">' + windowText(false) + '</div><p class="muted">ISS에 가려면 발사 창이 열렸을 때 쏴야 해요. 정거장이 너무 멀리 있으면 따라잡는 데 오래 걸려요.</p>',
-      [{ label: '조립으로', fn: () => {} }].concat(launchWindow(uniNow()).open ? [] : [{ label: '⏩ 발사 창까지 기다리기', keep: true, fn: () => { clockExtra += launchWindow(uniNow()).wait * 1000 + 4000; render(); } }]).concat([{ label: '발사대로 ▶', primary: true, fn: () => startFlight(d, name) }]));
+      '<b>비행 목표</b><div class="qrow" id="trow"><button data-t="free" class="' + (targetISS || targetMoon ? '' : 'on') + '">🚀 자유 비행</button><button data-t="iss" class="' + (targetISS ? 'on' : '') + '">🛰 ISS 랑데부·도킹</button><button data-t="moon" class="' + (targetMoon ? 'on' : '') + '">🌙 달 탐사</button></div>' +
+      (targetMoon ? moonBrief(d) : '<b>🛰 국제우주정거장 발사 창</b><div class="iss-win ' + (launchWindow(uniNow()).open ? 'open' : '') + '">' + windowText(false) + '</div><p class="muted">ISS에 가려면 발사 창이 열렸을 때 쏴야 해요. 정거장이 너무 멀리 있으면 따라잡는 데 오래 걸려요.</p>'),
+      [{ label: '조립으로', fn: () => {} }].concat(targetMoon || launchWindow(uniNow()).open ? [] : [{ label: '⏩ 발사 창까지 기다리기', keep: true, fn: () => { clockExtra += launchWindow(uniNow()).wait * 1000 + 4000; render(); } }]).concat([{ label: '발사대로 ▶', primary: true, fn: () => startFlight(d, name) }]));
     document.querySelectorAll('#wrow button').forEach(b => b.onclick = () => { weatherKey = b.dataset.w; store.set('rocket3d.weather', weatherKey); render(); });
     document.querySelectorAll('#hrow button').forEach(b => b.onclick = () => { timeKey = b.dataset.h; store.set('rocket3d.time', timeKey); render(); });
-    document.querySelectorAll('#trow button').forEach(b => b.onclick = () => { targetISS = b.dataset.t === 'iss'; store.set('rocket3d.target', b.dataset.t); render(); });
+    document.querySelectorAll('#trow button').forEach(b => b.onclick = () => { targetISS = b.dataset.t === 'iss'; targetMoon = b.dataset.t === 'moon'; store.set('rocket3d.target', b.dataset.t); if (targetMoon) setMission('moonOrbit'); render(); });
   };
   render();
+}
+function moonBrief(d) {
+  return '<b>🌙 달까지 가는 길</b><p class="muted">[자동]으로 지구 궤도에 오르면 달 안내가 이어져요. 발사할 때를 기다리지 않아도 돼요.</p><ol class="trip-plan"><li>지구 궤도를 돌다가 알맞은 때에 <b>출발 점화</b></li><li>사흘 길을 빨리 감기로 (이 게임에서는 약 30시간)</li><li>달 뒤편에서 <b>감속 점화</b> → 달 궤도 진입</li>' + (['saturn', 'n1'].includes(d.real) ? '<li>착륙선으로 <b>달에 착륙</b>해 걸어 보기</li><li>다시 이륙해 모선과 <b>도킹</b>, 지구로 돌아오기</li>' : '<li>착륙선은 새턴 5와 N1에만 실려 있어요</li>') + '</ol><p class="fact">🔥 점화 두 번은 직접 누를 수 있어요. 예정 시각에 가까울수록 좋아요!</p>' +
+    (['saturn', 'n1'].includes(d.real) ? '' : '<p class="fail">⚠ 이 로켓은 연료가 모자랄 수 있어요. 새턴 5나 N1을 추천해요.</p>') +
+    (d.real === 'n1' ? '<p class="muted">실제 N1은 1969~1972년 네 번 모두 1단에서 실패해 달에 가지 못했어요. 이 비행은 “만약 성공했다면”이에요.</p>' : '');
 }
 
 // ───────── 카메라 조작 ─────────
 const cam = { az: 0.5, el: 0.12, dist: 40 };
 const mapCam = { az: Math.PI / 2 + 0.4, el: 0.38, dist: PLANET.R * 3.2 };
 const pointers = new Map(); let pinchPrev = 0;
+// 달 탐사 중에는 지구나 달이 우주선 뒤로 보이도록 시점을 천천히 옮김 (직접 화면을 끌면 그 구간 동안 멈춤)
+let camGoal = null, camKey = '';
+// 지구를 보며 나누는 교신: 그동안은 시간을 천천히 흘리고 지구를 우주선 바로 뒤에 둠
+const earthTalk = () => !!trip && trip.phase === 'coast' && rk.kit === 'lm' && (radio.playing('earth') || !radio.done.has('earth'));
+function tripCamera(dt) {
+  if (trip && trip.landing) {
+    if (trip.phase !== camKey) { camKey = trip.phase; camGoal = trip.shot; trip.shot = null; }
+    if (pointers.size) camGoal = null;
+    if (camGoal && trip.phase === 'dock' && trip.mate) {   // 모선이 우주선 너머로 보이게
+      const d = V.sub(trip.mateAt(rk.clock)[0], rk.relPos), hz = horizon(rk.relPos), q = V.norm(d);
+      if (V.len(d) > 2.5) camGoal = { dist: 11, az: Math.atan2(-V.dot(q, hz.east), -V.dot(q, hz.north)) + 0.5, el: Math.max(-0.9, Math.min(1.2, Math.asin(-V.dot(q, hz.up)) + 0.22)) };
+    }
+    if (camGoal) { const k = Math.min(1, dt * 1.6); cam.el += (camGoal.el - cam.el) * k; cam.dist *= Math.exp(Math.log(camGoal.dist / cam.dist) * k); if (camGoal.az != null) cam.az += Math.atan2(Math.sin(camGoal.az - cam.az), Math.cos(camGoal.az - cam.az)) * k; }
+    return;
+  }
+  const key = !trip ? '' : trip.phase === 'td' ? 'td' : earthTalk() ? 'earth' : ['mcc', 'coast'].includes(trip.phase) ? 'far' : trip.phase === 'near' ? (rk.alt > 60000 ? 'far2' : 'low') : ['loi', 'done'].includes(trip.phase) ? 'low' : '';
+  if (key !== camKey) { camKey = key; camGoal = key ? { el: key === 'low' ? 0.42 : key === 'td' ? 0.25 : key === 'earth' ? 1.49 : 1.36 } : null; if (key === 'td') cam.dist = Math.min(cam.dist, 24); if (key === 'far2') { cam.el = 1.36; camGoal = null; } }
+  if (pointers.size) camGoal = null;
+  if (camGoal) cam.el += (camGoal.el - cam.el) * Math.min(1, dt * 1.2);
+}
 canvas.addEventListener('pointerdown', e => { if (mode !== 'flight') return; canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, [e.clientX, e.clientY]); });
 canvas.addEventListener('pointermove', e => {
   if (mode !== 'flight' || !pointers.has(e.pointerId)) return;
@@ -374,8 +478,8 @@ const endPointer = e => { pointers.delete(e.pointerId); if (pointers.size < 2) p
 canvas.addEventListener('pointerup', endPointer); canvas.addEventListener('pointercancel', endPointer);
 canvas.addEventListener('wheel', e => { if (mode !== 'flight') return; e.preventDefault(); zoom(Math.exp(e.deltaY * 0.0012)); }, { passive: false });
 function zoom(f) {
-  if (map) mapCam.dist = Math.max(PLANET.R * 1.4, Math.min(PLANET.R * 40, mapCam.dist * f));
-  else cam.dist = Math.max(8, Math.min(5000, cam.dist * f));
+  if (map) mapCam.dist = Math.max(rk.onMoon ? MOON.R * 1.5 : PLANET.R * 1.4, Math.min(targetMoon || rk.onMoon ? 1.6e8 : PLANET.R * 40, mapCam.dist * f));
+  else { cam.dist = Math.max(land ? 2.5 : 8, Math.min(5000, cam.dist * f)); camGoal = null; }
 }
 
 // ───────── 조종 입력 ─────────
@@ -424,7 +528,17 @@ function setThrottle(v) {
 })();
 $('thMax').onclick = () => setThrottle(1);
 $('thCut').onclick = () => setThrottle(0);
+function startTrip() {
+  trip = new MoonTrip(rk); tripAuto = true; autopilot = null; rdv = null; glide = null; rcsDir = null; setSasUi('moon');
+  toast('🌙 지구 궤도에 올랐어요! 이제 달로 떠날 준비를 해요.\n출발 점화 30초 전부터 [점화!]를 직접 누를 수 있어요.', false, 4200);
+}
 function setSas(m) {
+  if (trip && m !== 'moon' && (trip.landing || trip.phase === 'td')) { toast(trip.landing ? '달 착륙과 귀환은 안내 장치와 함께 해요.\n착륙할 때와 걸을 때는 조이스틱으로 직접 조종할 수 있어요.' : '착륙선을 꺼낸 뒤에 바꿀 수 있어요', true, 2600); return; }
+  if (m === 'moon') {
+    if (trip) return;
+    if (rk.orbited && rk.state === 'flying') { startTrip(); return; }
+    toast('먼저 지구 궤도에 올라야 해요. [자동]으로 올라가면 달 안내가 이어져요.', true, 2600); m = 'auto';
+  } else if (trip) { trip = null; rk.rcs = null; rk.throttle = 0; }
   if (m === 'auto' && mode === 'flight') mstate.auto = true;
   if (m === 'home') {
     if (!rk || !rk.gliding || docked) { toast('귀환 도우미는 우주왕복선 궤도선만 쓸 수 있어요 (도킹 중이면 먼저 분리)', true, 2600); return; }
@@ -436,7 +550,7 @@ function setSas(m) {
   rdv = m === 'iss' && rk && rk.orbited && !docked ? new Rendezvous(rk) : (m === 'iss' ? rdv : null);
   if (m === 'iss' && !rdv) { toast('먼저 궤도에 올라야 ISS로 갈 수 있어요. [자동]으로 올라가면 이어서 접근해요.', true, 2600); m = 'auto'; targetISS = true; }
   if (m !== 'iss') rcsDir = null;
-  if (m === 'auto') autopilot = targetISS ? new Autopilot(rk, 82000, { planeN: ISS_NORMAL, pe: 78000 }) : new Autopilot(rk);
+  if (m === 'auto') autopilot = targetISS ? new Autopilot(rk, 82000, { planeN: ISS_NORMAL, pe: 78000 }) : targetMoon ? new Autopilot(rk, undefined, { planeN: MOON_NORMAL, keep: true }) : new Autopilot(rk);
   else { autopilot = null; if (rk) rk.sas = m === 'iss' ? 'off' : m; }
   document.querySelectorAll('.sas button').forEach(b => b.classList.toggle('on', b.dataset.sas === m));
 }
@@ -445,14 +559,18 @@ $('stageBtn').onclick = () => doStage();
 
 // ───────── 발사 카운트다운·소리·비행 시간 ─────────
 const sound = new RocketSound();
-sound.on = store.get('rocket3d.sound', true);
+sound.on = store.get('rocket3d.sound', true); radio = new Radio(sound, $('radio'), CLIPS);
 $('soundBtn').classList.toggle('off', !sound.on); $('soundBtn').textContent = sound.on ? '🔊' : '🔇';
 $('soundBtn').onclick = () => { sound.setOn(!sound.on); store.set('rocket3d.sound', sound.on); $('soundBtn').classList.toggle('off', !sound.on); $('soundBtn').textContent = sound.on ? '🔊' : '🔇'; };
 window.addEventListener('pointerdown', () => sound.unlock(), { capture: true });
 let countdown = null, ignT = -1, wasIgnited = false;
 const COUNT_FROM = 10, KO_NUM = ['영', '일', '이', '삼', '사', '오', '육', '칠', '팔', '구', '십'];
+const canLand = () => !land && !!rk.kit && !!rk.view && rk.onMoon && rk.lunar.orbit && rk.state === 'flying' && (!trip || trip.phase === 'done');
 function doStage() {
   sound.unlock();
+  if (canLand()) { startLanding(); return; }
+  if (trip) { trip.ignite(); return; }
+  if (rk.onMoon || (rk.view && rk.nextAction !== 'chute')) return;
   if (rk.nextAction === 'launch' && rk.lifted) { rk.stage(); return; }   // 풍선에서 떨어진 로켓은 바로 점화
   if (rk.nextAction === 'launch') { if (!countdown) startCountdown(); return; }
   rk.stage();
@@ -479,6 +597,7 @@ function tickCountdown(dt) {
 }
 function fmtClock(sec) {
   const s = Math.floor(sec), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, ss = s % 60, p = v => String(v).padStart(2, '0');
+  if (h && innerWidth < 600) return (sec / 3600).toFixed(1) + '시간';
   return h ? h + ':' + p(m) + ':' + p(ss) : p(m) + ':' + p(ss);
 }
 $('followBtn').onclick = () => {
@@ -488,10 +607,21 @@ $('followBtn').onclick = () => {
   if (follow) { map = false; $('mapBtn').classList.remove('on'); toast('🛬 ' + follow.name + ' 따라가기 (한 번 더 누르면 다음 부스터 / 로켓으로)', false, 1800); }
 };
 $('mapBtn').onclick = () => { map = !map; $('mapBtn').classList.toggle('on', map); if (map) fitMap(); };
-$('warpBtn').onclick = () => { warpIdx = (warpIdx + 1) % WARPS.length; };
+$('warpBtn').onclick = () => { if (trip) { tripAuto = !tripAuto; return; } warpIdx = (warpIdx + 1) % WARPS.length; };
+// 지도의 가운데: 달로 가는 동안은 지구와 달 사이, 달에 다가가면 달
+const nearMoon = () => rk.onMoon && V.len(rk.relPos) < MOON.R * 12;
+function mapFocus() {
+  if (nearMoon()) return moonState(rk.clock).pos;
+  if (targetMoon && (rk.lunar.tli || rk.geoAlt > 3e6 || rk.onMoon)) return V.mul(moonState(moonPath && moonPath.peri ? moonPath.peri.t : rk.clock).pos, 0.5);
+  return [0, 0, 0];
+}
+let mapMode = 0;
+function mapKind() { return nearMoon() ? 2 : targetMoon && (rk.lunar.tli || rk.geoAlt > 3e6 || rk.onMoon) ? 1 : 0; }
 function fitMap(extra) {
+  mapMode = mapKind();
+  if (mapMode) { const halfV = camera.fov * Math.PI / 360, halfH = Math.atan(Math.tan(halfV) * camera.aspect); mapCam.dist = (mapMode === 2 ? MOON.R * 1.9 : MOON.D * 0.62) / Math.tan(Math.min(halfV, halfH)); if (mapMode === 1) mapCam.el = 1.15; return; }
   let far = PLANET.R * 1.2;
-  const ob = rk && rk.lifted ? rk.orbit() : null;
+  const ob = rk && rk.lifted && !rk.onMoon ? rk.orbit() : null;
   if (ob && !ob.escape && isFinite(ob.ap)) far = Math.max(far, ob.ap + PLANET.R);
   if (extra) for (const s of sats) { const v = satView(s); if (v.el) far = Math.max(far, v.el.a * (1 + v.el.e)); }
   const halfV = camera.fov * Math.PI / 360, halfH = Math.atan(Math.tan(halfV) * camera.aspect);
@@ -633,7 +763,8 @@ function viewAxes(up) {
 }
 function updateCamera(hz) {
   if (map) {
-    const c = mapCam, center = v3(V.mul(rk.pos, -1));
+    if (mapKind() !== mapMode) fitMap();
+    const c = mapCam, center = v3(V.sub(mapFocus(), rk.pos));
     camera.position.copy(center).add(new THREE.Vector3(Math.cos(c.el) * Math.cos(c.az), Math.cos(c.el) * Math.sin(c.az), Math.sin(c.el)).multiplyScalar(c.dist));
     camera.up.set(0, 0, 1); camera.lookAt(center);
   } else if (follow) {
@@ -643,9 +774,14 @@ function updateCamera(hz) {
     camera.position.copy(target).add(v3(V.add(V.add(V.mul(fh.north, c * Math.cos(cam.az)), V.mul(fh.east, c * Math.sin(cam.az))), V.mul(fh.up, Math.sin(el)))).multiplyScalar(Math.max(cam.dist, follow.iss ? 110 : 40)));
     camera.up.copy(v3(fh.up)); camera.lookAt(target);
   } else {
-    const target = v3(V.mul(rk.fwd, rocketModel.height * 0.5));
+    const target = (land && (base.focus(land) || (land.walk != null && walker && walker.getWorldPosition(new THREE.Vector3())))) || v3(V.mul(rk.fwd, rocketModel.height * 0.5));
+    if (land && ['approach', 'final'].includes(land.phase)) target.add(v3(V.mul(hz.up, -Math.min(land.h * 0.5, cam.dist * 0.2))));   // 내릴 곳이 잘 보이게
     const el = Math.max(rk.alt < cam.dist ? 0.03 : -1.3, cam.el), c = Math.cos(el);
     camera.position.copy(target).add(v3(V.add(V.add(V.mul(hz.north, c * Math.cos(cam.az)), V.mul(hz.east, c * Math.sin(cam.az))), V.mul(hz.up, Math.sin(el)))).multiplyScalar(cam.dist));
+    if (land && rk.onMoon && land.h != null && land.h < 400) {   // 카메라가 땅속으로 들어가지 않게
+      const A = land.site.axes(rk.clock), rel = V.add(rk.relPos, [camera.position.x, camera.position.y, camera.position.z]), h = land.site.local(rel, A).h;
+      if (h < 0.5) camera.position.add(v3(V.mul(hz.up, 0.5 - h)));
+    }
     camera.up.copy(v3(hz.up)); camera.lookAt(target);
   }
   camera.updateMatrixWorld();
@@ -672,27 +808,31 @@ function addLabel(p, cls, text) {
 
 function updateOrbitView() {
   labelsEl.innerHTML = '';
-  const ob = rk.lifted ? rk.orbit() : null;
+  const ob = rk.lifted && !rk.moored ? rk.orbit() : null;
   // 위성을 분리한 뒤에는 비행 화면에서도 위성의 이동 궤도(초록)를 보여 줌
   const satMode = rk.isSatellite && !!rk.deployedSat;
   orbitLine.visible = (map || satMode) && !!ob && !ob.flat && !ob.escape;
   orbitLine.material.color.setHex(satMode ? 0x7dff9b : 0x5ab0ff);
   marker.visible = map;
-  const center = V.mul(rk.pos, -1);
+  const center = V.mul(rk.pos, -1), body = rk.onMoon ? V.add(center, moonState(rk.clock).pos) : center;   // body = 지금 도는 천체의 중심
   if (map) { const k = mapCam.dist * 0.012; marker.scale.set(k, k, 1); }
   // 낙하 지점 표시
-  for (const v of impactViews) {
+  const showImp = !(map && mapMode) && !rk.onMoon && !rk.lunar.tli;
+  impactGroup.visible = showImp;
+  if (showImp) for (const v of impactViews) {
     if (v.sprite && (map || rk.alt < 200000)) addLabel(V.add(v.imp.pos, center), 'impact', v.imp.name + ' 낙하 · ' + (v.info.dist < 1000 ? '발사장 근처' : fmtDist(v.info.dist)));
     else if (v.imp.landing && (map || follow)) { const R = v.imp.lander.result; addLabel(V.add(v.imp.pos, center), 'mine', v.imp.name + (R ? (R.ok ? ' 착륙 성공 ✔' : ' 착륙 실패') : ' 착륙 목표')); }
   }
+  if (map && targetMoon && ob && !rk.onMoon && ob.ap > MOON.D * 0.6) orbitLine.visible = false;   // 달로 가는 길은 따로 그림
   if (map || satMode) {
     if (orbitLine.visible) {
-      fillOrbit(orbitLine, { ...ob, isOrbit: true }, center);
-      const at = nu => { const r = ob.p / (1 + ob.e * Math.cos(nu)); return V.add(center, V.add(V.mul(ob.P, r * Math.cos(nu)), V.mul(ob.Q, r * Math.sin(nu)))); };
-      if (ob.e < 1) addLabel(at(Math.PI), 'ap', '원지점 ' + fmtDist(ob.ap));
-      if (ob.pe > 0) addLabel(at(0), 'pe', '근지점 ' + fmtDist(ob.pe));
+      fillOrbit(orbitLine, { ...ob, isOrbit: true }, body);
+      const at = nu => { const r = ob.p / (1 + ob.e * Math.cos(nu)); return V.add(body, V.add(V.mul(ob.P, r * Math.cos(nu)), V.mul(ob.Q, r * Math.sin(nu)))); };
+      if (ob.e < 1) addLabel(at(Math.PI), 'ap', (rk.onMoon ? '원월점 ' : '원지점 ') + fmtDist(ob.ap));
+      if (ob.pe > 0) addLabel(at(0), 'pe', (rk.onMoon ? '근월점 ' : '근지점 ') + fmtDist(ob.pe));
     }
   }
+  updateMoonMap(ob, center);
   // 국제우주정거장
   {
     const st = { pos: issObj.pos, vel: issObj.vel };
@@ -704,8 +844,8 @@ function updateOrbitView() {
       const X = v3(V.norm(st.vel)), Y = v3(V.norm(st.pos)), Z = new THREE.Vector3().crossVectors(X, Y);
       tmpM.makeBasis(X, Y, Z); issModel.quaternion.setFromRotationMatrix(tmpM);
     }
-    issDot.visible = issLine.visible = map;
-    if (map) {
+    issDot.visible = issLine.visible = map && !mapMode;
+    if (map && mapMode) { /* 달 지도에서는 생략 */ } else if (map) {
       const k = mapCam.dist * 0.011; issDot.scale.set(k, k, 1); issDot.position.set(p[0], p[1], p[2]);
       fillOrbit(issLine, ISS_EL, center);
       addLabel(p, 'iss', '🛰 ISS');
@@ -722,9 +862,9 @@ function updateOrbitView() {
     const d = V.len(p);
     v.model.visible = !hide && !map && d < 30000;
     if (v.model.visible) { v.model.position.set(p[0], p[1], p[2]); v.spin += 0.002; orient(v.model, V.norm(V.add(p, rk.pos)), V.add(p, rk.pos)); }
-    v.dot.visible = !hide && map;
-    v.line.visible = !hide && map;
-    if (map) {
+    v.dot.visible = !hide && map && !mapMode;
+    v.line.visible = !hide && map && !mapMode;
+    if (map && !mapMode) {
       const k = mapCam.dist * 0.008; v.dot.scale.set(k, k, 1); v.dot.position.set(p[0], p[1], p[2]);
       if (!v.lineDone || v.lineCenter !== rk.pos) { fillOrbit(v.line, v.el, center); }
       addLabel(p, s.owner === '나' ? 'mine' : 'sat', s.name);
@@ -733,13 +873,34 @@ function updateOrbitView() {
   return ob;
 }
 
+// 지도의 달: 달 궤도, 예상 비행 길, 도착할 때의 달
+function updateMoonMap(ob, center) {
+  const show = map && (targetMoon || rk.onMoon), M = moonState(rk.clock).pos, k = mapCam.dist;
+  moonLine.visible = show && mapMode !== 2; moonDot.visible = show && mapMode !== 2; pathLine.visible = ghost.visible = false;
+  if (!show) return;
+  if (moonLine.visible) {
+    fillOrbit(moonLine, { a: MOON.D, e: 0, P: [1, 0, 0], Q: [0, 1, 0] }, center);
+    const p = V.add(M, center); moonDot.position.set(...p); moonDot.scale.set(k * 0.02, k * 0.02, 1);
+    if (mapMode === 1) { addLabel(p, 'moon', '🌙 달'); addLabel(center, 'sat', '🌏 지구'); addLabel([0, 0, 0], 'mine', '🚀 우주선'); }
+  }
+  if (!ob || rk.lunar.orbit || (!ob.escape && ob.ap < MOON.D * 0.6 && !rk.onMoon)) return;
+  // 길은 0.4초마다 다시 계산
+  if (!moonPath || performance.now() - moonPathAt > 400) { moonPath = predictPath(); moonPathAt = performance.now(); }
+  const P = moonPath.pts, n = P.length; if (n < 3) return;
+  const shift = nearMoon() && moonPath.peri ? null : center, arr = pathLine.geometry.attributes.position.array;
+  for (let i = 0; i <= ORB_N; i++) { const f = i / ORB_N * (n - 1), j = Math.min(n - 2, Math.floor(f)), q = V.add(P[j], V.mul(V.sub(P[j + 1], P[j]), f - j)), w = V.add(q, shift || center); arr[i * 3] = w[0]; arr[i * 3 + 1] = w[1]; arr[i * 3 + 2] = w[2]; }
+  pathLine.geometry.attributes.position.needsUpdate = true; pathLine.visible = mapMode !== 2;
+  if (ob.ap > MOON.D * 0.6 && !ob.escape && !rk.onMoon) orbitLine.visible = false;
+  if (moonPath.peri && mapMode === 1 && moonPath.peri.t - rk.clock > 3600e3) { const g = V.add(moonPath.peri.moon, center); ghost.visible = true; ghost.position.set(...g); ghost.scale.set(k * 0.03, k * 0.03, 1); addLabel(g, 'pe', '도착할 때의 달 · 표면에서 ' + fmtDist(moonPath.peri.alt)); }
+}
+
 function drawDial(axes) {
   const ctx = $('dial').getContext('2d'), S = 160, c = 80, R = 70;
   ctx.clearRect(0, 0, S, S);
   ctx.strokeStyle = 'rgba(170,180,214,.45)'; ctx.lineWidth = 2;
   [R * 0.5, R].forEach(r => { ctx.beginPath(); ctx.arc(c, c, r, 0, Math.PI * 2); ctx.stroke(); });
   ctx.fillStyle = 'rgba(170,180,214,.8)'; ctx.font = '15px system-ui'; ctx.textAlign = 'center'; ctx.fillText('수평', c, c - R + 16);
-  const hz = horizon(rk.pos);
+  const hz = horizon(rk.relPos);
   const dot = (vec, color, ring) => {
     const v = V.norm(vec), ang = Math.acos(Math.max(-1, Math.min(1, V.dot(v, hz.up))));
     const x = V.dot(v, axes.R), y = V.dot(v, axes.F), l = Math.hypot(x, y) || 1, rr = Math.min(1, ang / (Math.PI / 2)) * R;
@@ -748,24 +909,34 @@ function drawDial(axes) {
     if (ring) { ctx.strokeStyle = color; ctx.lineWidth = 4; ctx.stroke(); } else { ctx.fillStyle = color; ctx.fill(); }
     if (ang > Math.PI / 2) { ctx.fillStyle = color; ctx.font = 'bold 13px system-ui'; ctx.fillText('↓', px, py + 26); }
   };
-  if (rk.speed > 3) dot(rk.vel, '#7dff9b', true);
+  if (rk.speed > 3) dot(rk.relVel, '#7dff9b', true);
   dot(rk.fwd, '#ffd166', false);
 }
 
+let hudMoon = false;
 const ACT_LABEL = { launch: '점화!', balloon: '풍선 띄우기', release: '풍선 분리', boosters: '부스터 분리', stage: '단 분리', deploy: '위성 분리', chute: '낙하산' };
 function updateHud(ob, warp) {
   $('hAlt').textContent = fmtDist(Math.max(0, rk.alt));
-  $('hVel').textContent = fmtN(rk.speed) + ' m/s';
+  if (land && rk.onMoon && land.h != null) $('hAlt').textContent = fmtDist(Math.max(0, land.h));
+  $('hVel').textContent = fmtN(rk.moored ? 0 : rk.speed) + ' m/s';
   $('hAp').textContent = ob ? (ob.escape ? '탈출' : fmtDist(ob.ap)) : '-';
   $('hPe').textContent = ob ? (ob.pe < -PLANET.R * 0.9 ? '-' : fmtDist(ob.pe)) : '-';
+  const mo = rk.onMoon; if (mo !== hudMoon) { hudMoon = mo; [['hAlt', '고도', '달 고도'], ['hAp', '원지점', '원월점'], ['hPe', '근지점', '근월점']].forEach(([id, a, b]) => { $(id).previousElementSibling.textContent = mo ? b : a; }); }
+  if (mo && ob) { if (ob.pe < 0) $('hPe').textContent = '충돌'; if (ob.escape) $('hAp').textContent = '통과'; }
   $('fuelFill').style.width = (rk.stageFuelFrac * 100) + '%';
   const want = WARPS[warpIdx];
   $('warpBtn').textContent = warp < want ? warp + '×*' : want + '×';
-  const act = rk.nextAction, btn = $('stageBtn');
-  btn.disabled = act === 'none';
+  if (trip) $('warpBtn').textContent = tripAuto ? '⏩ ' + fmtN(warp) + '×' : '1×';
+  const act = rk.onMoon && rk.nextAction === 'chute' ? 'none' : rk.nextAction, btn = $('stageBtn'), pr = trip && trip.press;
+  const go = canLand(), lb = trip && trip.landing ? trip.btn : null;
+  btn.disabled = go ? false : lb ? !lb.on : trip ? !pr : act === 'none' || (!!rk.view && act !== 'chute');
+  btn.classList.toggle('fire', !!pr || go || !!(lb && lb.hot));
   btn.classList.toggle('chute', act === 'chute' || act === 'deploy');
   btn.textContent = rk.hold ? '점화 중' : ACT_LABEL[act] || (rk.chute === 'armed' ? '대기중' : '—');
-  $('stageInfo').textContent = act === 'boosters' ? '측면 부스터 연료 ' + Math.round(rk.stageFuelFrac * 100) + '%'
+  if (trip) btn.textContent = pr ? (pr.left > 0 ? '점화!\n' + Math.ceil(pr.left) : '🔥\n지금!') : trip.phase === 'done' ? '달 궤도' : '안내 중';
+  if (go) btn.textContent = '착륙\n시작'; else if (lb) btn.textContent = lb.t;
+  $('stageInfo').textContent = rk.moored ? '⚑ ' + land.site.name + ' · 달의 중력은 지구의 1/6' : trip || rk.onMoon ? (rk.onMoon ? '달 기준 초속 ' + fmtN(rk.speed) + ' m' + (ob && !ob.escape ? ' · 한 바퀴 ' + fmtN(2 * Math.PI * Math.sqrt(ob.a ** 3 / MOON.mu) / 60) + '분' : '') : '지구에서 ' + fmtDist(Math.max(0, rk.geoAlt - rk.floor))) + (rk.thrustNow > 0 ? ' · 추력 ' + fmtN(rk.thrustNow / 1000) + ' kN' : '')
+    : act === 'boosters' ? '측면 부스터 연료 ' + Math.round(rk.stageFuelFrac * 100) + '%'
     : act === 'deploy' ? (ob && ob.pe > PLANET.atm ? '궤도 진입! 위성을 분리하세요' : '근지점을 45 km 위로 올린 뒤 분리하세요')
     : act === 'stage' ? '남은 단 ' + rk.segs.length + ' · 추력 ' + fmtN(rk.thrustNow / 1000) + ' kN'
     : rk.chute === 'armed' ? '낙하산: 250 m/s 이하·고도 20 km 아래에서 펴져요'
@@ -829,7 +1000,7 @@ function missionCtx() {
   const d = design || {};
   return {
     rk, auto: mstate.auto, weather: weather.key, real: d.real || null, sat: mstate.sat, maxAp: mstate.maxAp, impacts: impactViews,
-    issMin: mstate.issMin ?? Infinity, issAt: mstate.issAt ?? Infinity, docked: !!mstate.docked, manualDock: !!mstate.manualDock, cargo: !!mstate.cargo, windowLaunch: !!mstate.windowLaunch,
+    issMin: mstate.issMin ?? Infinity, issAt: mstate.issAt ?? Infinity, docked: !!mstate.docked, manualDock: !!mstate.manualDock, lunar: rk.lunar, onMoon: rk.onMoon, cargo: !!mstate.cargo, windowLaunch: !!mstate.windowLaunch,
     hasFins: (d.radial || []).some(r => PARTS[r.id].kind === 'fin'),
     maxCluster: Math.max(1, ...(d.stack || []).map(id => PARTS[id].cluster || 1), ...(d.radial || []).map(r => PARTS[r.id].look === 'core' ? 9 : 1)),
   };
@@ -842,6 +1013,8 @@ function updateMission() {
   chip.classList.toggle('done', r.done);
   const txt = '🎯 ' + m.title + ' · ' + (r.done ? '성공! ' + starText(r.stars) : m.progress(ctx));
   if (chip.textContent !== txt) chip.textContent = txt;
+  // 달 비행은 한 번에 여러 미션을 이룰 수 있으므로 함께 저장
+  if (targetMoon) for (const q of MISSIONS) if (q.target === 'moon' && q !== m) { const s = evaluate(q, ctx).stars; if (s && s > ((mstate.also || (mstate.also = {}))[q.id] || 0)) { mstate.also[q.id] = s; saveStars(q.id, s); } }
   if (r.done && r.stars > mstate.stars) { mstate.stars = r.stars; saveStars(m.id, r.stars); }
   if (r.done && !mstate.doneShown) {
     mstate.doneShown = true; sound.beep(true);
@@ -865,7 +1038,7 @@ function recDesign(m) {
   if (kind === 'real') { const e = REAL_ROCKETS.find(x => x.key === key); return e && { design: { ...JSON.parse(JSON.stringify(e.design)), real: e.key }, name: e.name }; }
   const e = EXAMPLES3D.find(x => x.name === key); return e && { design: JSON.parse(JSON.stringify(e.design)), name: e.name };
 }
-function setMission(id) { missionId = id; store.set('rocket3d.mission', id); updateBuildChip(); }
+function setMission(id) { const t = (MISSIONS.find(m => m.id === id) || {}).target; if (t) { targetISS = t === 'iss'; targetMoon = t === 'moon'; store.set('rocket3d.target', t); } missionId = id; store.set('rocket3d.mission', id); updateBuildChip(); }
 function updateBuildChip() {
   const m = curMission(), chip = $('bMissionChip'), prog = loadProgress();
   chip.hidden = !m || m.soon;
@@ -912,9 +1085,10 @@ document.querySelectorAll('#rcsPad button').forEach(b => {
   const off = () => { if (rcsDir !== 'stop') rcsDir = null; b.classList.remove('on'); };
   b.addEventListener('pointerdown', on); b.addEventListener('pointerup', off); b.addEventListener('pointerleave', off); b.addEventListener('pointercancel', off);
 });
-$('fTarget').onclick = () => { if (glide && (glide.phase === 'wait' || glide.phase === 'coast')) { warpIdx = WARPS.length - 1; toast('⏩ 시간을 빨리 감아요 (역추진·재진입 때는 저절로 느려져요)', false, 2200); return; } if (rdv && rdv.phase === 'wait') { warpIdx = WARPS.length - 1; toast('⏩ 시간을 빨리 감아요 (전이 연소가 가까워지면 저절로 느려져요)', false, 2200); } };
+$('fTarget').onclick = () => { if (trip) { tripAuto = !tripAuto; return; } if (glide && (glide.phase === 'wait' || glide.phase === 'coast')) { warpIdx = WARPS.length - 1; toast('⏩ 시간을 빨리 감아요 (역추진·재진입 때는 저절로 느려져요)', false, 2200); return; } if (rdv && rdv.phase === 'wait') { warpIdx = WARPS.length - 1; toast('⏩ 시간을 빨리 감아요 (전이 연소가 가까워지면 저절로 느려져요)', false, 2200); } };
 function updateTarget() {
   const chip = $('fTarget');
+  $('moonBtn').hidden = !targetMoon;
   $('homeBtn').hidden = !(rk.gliding && rk.lifted && rk.state === 'flying' && !docked && (rk.orbited || glide));
   if (rk.lifted) { const dI = V.len(V.sub(issPort(uniNow()).pos, rk.pos)); if (dI < (mstate.issMin ?? Infinity)) { mstate.issMin = dI; if (dI < 5000 && mstate.issAt == null) mstate.issAt = rk.t; } }
   if (glide && !map) {
@@ -922,6 +1096,8 @@ function updateTarget() {
     chip.textContent = '🛬 귀환 · ' + (GLIDE_LABEL[glide.phase] || '') + (glide.hint ? ' · ' + glide.hint : '');
     $('rcsPad').hidden = true; $('issBtn').hidden = true; return;
   }
+  chip.classList.toggle('trip', !!trip); document.body.classList.toggle('moon-trip', !!trip || rk.onMoon); document.body.classList.toggle('moon-land', !!(trip && trip.landing));
+  if (trip) { chip.hidden = false; chip.classList.toggle('close', !!trip.press || trip.phase === 'done'); chip.textContent = '🌙 ' + trip.label + (trip.hint ? ' · ' + trip.hint : ''); $('rcsPad').hidden = true; $('issBtn').hidden = true; return; }
   const show = (targetISS || rdv || docked) && rk.lifted && !map;
   $('issBtn').hidden = !(targetISS || rdv) || docked || !rk.lifted;
   const P = issPort(uniNow()), dist = V.len(V.sub(P.pos, noseOf(rk))), relV = V.len(V.sub(rk.vel, P.vel));
@@ -957,6 +1133,7 @@ const dragChute = buildDragChute(); rocketGroup.add(dragChute);
 let gearT = 0, chuteT = 0, chuteGone = 0, tdShown = false;
 // 궤도선은 배(검은 타일)가 공기를 받는 쪽으로 (받음각·뱅크 표현). 활주로에서는 배가 아래로
 function orientRocket() {
+  if (land && rk.onMoon) { orientMoon(rocketGroup, rk.fwd); return; }
   if (!(rk.gliding && rk.lifted)) { orient(rocketGroup, rk.fwd, rk.pos); return; }
   const Y = rk.fwd, up = V.norm(rk.pos), rel = V.sub(rk.vel, rk.wind || [0, 0, 0]), sp = V.len(rel);
   let X = null;
@@ -1046,12 +1223,18 @@ function render(sc, cm) {
   else renderer.render(sc, cm);
 }
 
+// 달 궤도에 들어간 뒤 축하 화면
+function showLunarOrbit() {
+  const L = rk.lunar, e = (n, v) => '<div><span>' + n + '</span><b>' + v + '</b></div>', err = x => x == null ? '안내 장치' : '오차 ' + x.toFixed(1) + '초';
+  sheet('<h2>🌙 달 궤도 진입!</h2><p>' + esc(designName) + '의 우주선이 달을 돌고 있어요. 지구에서 보이지 않던 달의 뒤편도 볼 수 있어요.</p><div class="bench-grid">' + e('근월점', fmtDist(L.pe)) + e('원월점', fmtDist(L.ap)) + e('출발 점화', err(L.tliErr)) + e('감속 점화', err(L.loiErr)) + e('걸린 시간', fmtN(rk.t / 3600, 1) + '시간') + e('최고 거리', fmtDist(rk.max.alt)) + '</div><p class="fact">💡 1968년 아폴로 8호의 우주비행사들은 달 궤도에서 지구가 떠오르는 모습을 처음 사진으로 찍었어요(지구돋이).</p><p class="muted">' + (rk.kit ? '이제 착륙선을 타고 달에 내려갈 수 있어요.' : '착륙선은 새턴 5와 N1에만 실려 있어요.') + '</p>',
+    rk.kit ? [{ label: '달 둘러보기', fn: () => toast('달을 둘러보다가 [착륙 시작]을 누르면 내려가요.', false, 3200) }, { label: '🌕 착륙하러 가기 ▶', primary: true, fn: startLanding }] : [{ label: '결과 보기', fn: showResult }, { label: '🌙 달 둘러보기', primary: true, fn: () => {} }]);
+}
 function flightFrame(dtReal, dtMs = dtReal * 1000) {
   const paused = !$('sheetBg').hidden && !ended;
   let warp = WARPS[warpIdx];
-  if (rk.alt < PLANET.atm && warp > 4) warp = 4;
+  if (rk.geoAlt < PLANET.atm && warp > 4) warp = 4;
   if ((autopilot || rk.thrustNow > 0) && warp > 4) warp = 4;
-  const hz = horizon(rk.pos), axes = viewAxes(hz.up);
+  const hz = horizon(rk.relPos), axes = viewAxes(hz.up);
   if (!paused) {
     const kx = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0), ky = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
     rk.tiltDir = V.add(V.mul(axes.R, joy[0] || kx), V.mul(axes.F, joy[1] || ky));
@@ -1062,11 +1245,18 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
       // ISS 목표로 자동 비행하면 궤도에 오른 뒤 그대로 랑데부 도우미로 이어짐
       if (targetISS && autopilot.phase === 'done' && rk.orbited && rk.nextAction !== 'deploy') { autopilot = null; rdv = new Rendezvous(rk); setSasUi('iss'); toast('🛰 궤도 진입! 이제 ISS를 따라잡아요.\n오른쪽 위 1× 버튼으로 시간을 빨리 감으면 금방이에요.', false, 4200); }
     }
+    if (targetMoon && autopilot && autopilot.phase === 'done' && rk.orbited) startTrip();
+    if (trip) {
+      warp = trip.update(dtReal, !tripAuto ? 1 : earthTalk() ? 40 : 1e4);
+      for (const [t, f] of trip.say.splice(0)) { toast('🌙 ' + t + (f ? '\n' + f : ''), false, 5200); if (rk.kit !== 'lm') sound.say(t.replace(/[“”…⚠🌙()]/gu, ''), { rate: 1.05 }); }   // N1은 실제 교신이 없어 한국어 안내 음성
+      if (trip.phase === 'fail') { toast(trip.hint, true, 6000); rk.soft = null; trip = null; rk.throttle = 0; setSasUi('off'); }   // 안내를 끝내고 조종을 돌려줌
+    }
     if (glide) warp = Math.min(warp, glide.update(dtReal * warp));
     if (rdv && !docked) warp = Math.min(warp, rdv.update(uniNow()));
-    if (rcsDir && !docked) rk.rcs = rcsVec(rcsDir); else if (!rdv && !glide) rk.rcs = null;
+    if (rcsDir && !docked) rk.rcs = rcsVec(rcsDir); else if (!rdv && !glide && !trip) rk.rcs = null;
     if (rk.ignited && mstate.windowLaunch == null) mstate.windowLaunch = launchWindow(uniNow()).open;
-    rk.update(dtReal * warp);
+    rk.clock = simClock; rk.update(dtReal * warp);
+    if (rk.lunar.orbit && !mstate.moonShown && rk.state === 'flying' && (!trip || trip.phase === 'done')) { mstate.moonShown = true; sound.beep(true); setTimeout(() => { if (mode === 'flight' && rk.onMoon && rk.state === 'flying') showLunarOrbit(); }, 2500); }
     if (docked) holdDocked(rk, uniNow() + dtReal * warp * 1000);
     else if (rk.lifted && (rdv || rcsDir || targetISS) && canDock(rk, uniNow() + dtReal * warp * 1000).ok) onDocked();
   }
@@ -1075,7 +1265,7 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   void dtMs;
   if (rk.version !== modelVersion || rk.sailOpen !== modelSail || rk.balloon !== modelBalloon) rebuildModel();
   if (rk.hot && !hotFlames) addHotFlames();
-  const alt = rk.alt;
+  const alt = rk.geoAlt;   // 지구에서 잰 고도 (하늘·공기·소리)
   // 로켓이 번개를 맞음
   if (rk.strikeAt !== lastStrike && rk.strikeAt >= 0) { lastStrike = rk.strikeAt; world.bolt([0, 0, 0], horizon(rk.pos).up); }
   world.frameDt = paused ? 0 : dtReal * Math.min(warp, 4);
@@ -1103,10 +1293,16 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   wasIgnited = rk.ignited;
   const tEl = $('hTime');
   tEl.parentElement.classList.toggle('count', !!countdown);
-  tEl.textContent = countdown ? 'T−' + (countdown.wait ? COUNT_FROM : Math.max(1, Math.floor(countdown.left))) : rk.ignited ? 'T+ ' + fmtClock(rk.t - ignT) : '대기';
+  tEl.textContent = countdown ? 'T−' + (countdown.wait ? COUNT_FROM : Math.max(1, Math.floor(countdown.left))) : rk.ignited ? (innerWidth < 600 && rk.t - ignT >= 3600 ? '' : 'T+ ') + fmtClock(rk.t - ignT) : '대기';
   const ionOnly = rk.coreThrust > 0 && rk.active && rk.active.ids.some(id => PARTS[id].ion);
   if (follow) sound.update({ thrust: follow.lander ? follow.lander.burn : 0, dens: Math.exp(-Math.max(0, followAlt) / 9000), dist: cam.dist, q: 0, ion: false, paused });
-  else sound.update({ thrust: rk.thrustNow > 0 ? Math.min(1, 0.35 + 0.65 * rk.throttle + (rk.thrustNow - rk.coreThrust > 0 ? 0.3 : 0)) : 0, dens: Math.exp(-Math.max(0, alt) / 9000), dist: map ? 600 : cam.dist, q: rk.q, ion: ionOnly, paused });
+  else sound.update({ thrust: rk.thrustNow > 0 ? Math.min(1, 0.35 + 0.65 * rk.throttle + (rk.thrustNow - rk.coreThrust > 0 ? 0.3 : 0)) : 0, dens: Math.exp(-Math.max(0, alt) / 9000), dist: map ? 600 : cam.dist, q: rk.q, ion: ionOnly, paused, cabin: !!trip });
+  const moonTour = !!rk.kit && targetMoon && rk.state === 'flying' && (!!trip || rk.kit === 'lm' && rk.lifted);
+  if (rk.kit === 'lm' && targetMoon) for (const c of cues(rk, trip, land)) radio.play(c);
+  radio.update(moonTour && !!trip || (rk.state === 'landed' && !!radio.now), paused);
+
+  // 달: 달 탐사이거나 가까이 있을 때만 자세히
+  if (!moonView.size) moonView.ensure(1024, false); if (rk.onMoon) moonView.ensure(MOON_BAKE[tierKey], tierKey !== 'low');
 
   // 로켓·불꽃·낙하산
   orientRocket();
@@ -1118,14 +1314,27 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   for (const f of flames) {
     const k = f.userData.kind, on = k === 'hot' ? !!rk.hot : k === 'booster' ? boosterOn : k === 'ion' ? ionOn : coreOn && !ionOn;
     f.visible = on;
-    if (on) { const s = f.userData.size, L = (k === 'hot' ? 3 : k === 'booster' ? 7 : k === 'ion' ? 5 : 6 + rk.coreThrust / nCore / 30000) * s * (1 + vac * 0.8), w = s * (1 + vac * 1.8); f.scale.set(w, L, w); }
+    if (on) { const s = f.userData.size, L = (k === 'hot' ? 3 : k === 'booster' ? 7 : k === 'ion' ? 5 : 6 + rk.coreThrust / nCore / 30000) * s * (1 + vac * 0.8), w = s * (1 + vac * 1.8), q = rk.view && land ? 0.34 + 0.3 * rk.throttle : 1; f.scale.set(w * (land ? 0.6 : 1), L * q, w * (land ? 0.6 : 1)); }
   }
-  canopy.visible = rk.chute === 'open';
+  // 달에서 돌아올 때의 불덩이
+  const hot = rk.lunarShield && rk.state === 'flying' && !map ? Math.max(0, Math.min(1, (rk.heat - 450) / 500)) : 0;
+  if (hot && !plasma) {   // 열 방패 앞에서 달아올라 뒤로 길게 흐르는 부드러운 빛
+    plasma = new THREE.Group(); rocketGroup.add(plasma);
+    for (let i = 0; i < 12; i++) plasma.add(new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTex, color: new THREE.Color(2.2 - i * 0.08, 0.72 - i * 0.045, 0.14 - i * 0.008), transparent: true, depthWrite: false, fog: false })));
+  }
+  if (plasma) {
+    plasma.visible = hot > 0;
+    if (hot) plasma.children.forEach((q, i) => { const r = (rocketModel.coreR || 0.625) * 2, n = 0.92 + 0.16 * Math.random(); q.position.y = i * 0.62 - 0.15; q.scale.setScalar(r * (i ? 2.1 - i * 0.11 : 2.6) * n); q.material.opacity = hot * n * (i ? 0.5 * (1 - i / 12) : 0.85); });
+  }
+  const three = rk.lunarShield; canopy.visible = rk.chute === 'open' && !three;
+  if (three && !canopy3) { canopy3 = new THREE.Group(); for (let i = 0; i < 3; i++) { const p = new THREE.Group(), c = canopy.clone(); c.position.set(0, 0, 0); c.visible = true; c.scale.setScalar(0.62); c.rotation.x = 0.42; p.rotation.y = i * 2.094; p.add(c); canopy3.add(p); } rocketGroup.add(canopy3); }
+  if (canopy3) { canopy3.visible = three && rk.chute === 'open'; canopy3.position.y = rocketModel.height; }
   const alive = new Set(rk.debris);
   for (const [d, m] of debrisModels) if (!alive.has(d)) { scene.remove(m.group); debrisModels.delete(d); }
   for (const d of rk.debris) {
+    if (d.model && debrisModels.has(d) && debrisModels.get(d).piece !== d.model) { scene.remove(debrisModels.get(d).group); debrisModels.delete(d); }
     if (!debrisModels.has(d)) {
-      const m = buildRocket(d.design, tierKey); if (d.half) halveModel(m.group, d.half); scene.add(m.group); debrisModels.set(d, m);
+      const m = d.model ? buildPiece(d.model, d.design, tierKey) : buildRocket(d.design, tierKey); m.piece = d.model; if (d.half) halveModel(m.group, d.half); scene.add(m.group); debrisModels.set(d, m);
       if (d.lander) m.flames = m.nozzles.slice(0, 12).map(nz => { const f = makeFlame('core'); f.position.set(nz[0], nz[1], nz[2]); f.userData.size = nz[3]; m.group.add(f); return f; });
     }
     const m = debrisModels.get(d); m.group.position.copy(v3(V.sub(d.pos, rk.pos))); orient(m.group, d.fwd, d.pos);
@@ -1143,9 +1352,9 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   // 빛·안개
   // 높이 올라갈수록 지평선이 내려가므로, 밤에 쏴도 어느 높이부터는 해를 다시 만남
   const sunUp = SUN_DIR.dot(v3(hz.up)), space = Math.min(1, alt / PLANET.atm);
-  const sunEl = Math.asin(Math.max(-1, Math.min(1, sunUp))) + Math.acos(PLANET.R / (PLANET.R + Math.max(0, alt)));
+  const bR = rk.ground.R, sunEl = Math.asin(Math.max(-1, Math.min(1, sunUp))) + Math.acos(bR / (bR + Math.max(0, rk.alt)));
   const lit = Math.max(0, Math.min(1, (Math.sin(sunEl) + 0.1) / 0.3)), moon = lit < 0.02;
-  if (moon) { sun.intensity = 0.22; sun.color.set(0xa9c4ff); }                      // 지구 그림자 안: 희미한 푸른 빛
+  if (moon) { sun.intensity = land && rk.onMoon ? 2.2 : 0.22; sun.color.set(0xa9c4ff); }                      // 지구 그림자 안: 희미한 푸른 빛
   else { sun.intensity = lit * (3.7 + 0.2 * space); sun.color.setRGB(1, 0.90, 0.79).lerp(DUSK_SUN, (1 - Math.min(1, Math.max(0, sunUp / 0.35))) * (1 - space)); }
   hemi.intensity = 0.35 * Math.exp(-alt / 15000) * Math.max(0.1, sunUp + 0.2) + (space >= 1 ? 0.25 * (1 - lit) : 0);
   const dark = map ? 0 : 1 - lit;
@@ -1163,14 +1372,19 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   if (inCloud > 0.02) { scene.fog.color.lerp(new THREE.Color(0.62, 0.64, 0.68).multiplyScalar((weather.key === 'storm' ? 0.5 : 1) * Math.max(0.03, Math.min(1, (sunUp + 0.15) / 0.5))), inCloud); scene.fog.near = 10; scene.fog.far = 150 + (1 - inCloud) * 2500; }
   hemi.intensity += (world.flash || 0) * 2;
   if (moon) sun.position.copy(MOON_POS); else sun.position.copy(SUN_DIR).multiplyScalar(80); sun.target.position.set(0, 0, 0);
-  sun.castShadow = tier.shadows && alt < 300 && !map;
+  const onSite = !!land && rk.onMoon && land.h != null && land.h < 250, sh = onSite ? 15 : 42, fc = onSite && base.focus(land);
+  sun.castShadow = tier.shadows && (alt < 300 || onSite) && !map;
+  if (fc) { sun.position.add(fc); sun.target.position.copy(fc); } sun.target.updateMatrixWorld();
+  if (sun.shadow.camera.right !== sh) { Object.assign(sun.shadow.camera, { left: -sh, right: sh, top: sh, bottom: -sh }); sun.shadow.camera.updateProjectionMatrix(); sun.shadow.radius = 299 / (2 * sh); }
+  if (onSite) hemi.intensity = 0.3; else if (land && rk.onMoon) hemi.intensity = 0.3 + 1.1 * (1 - lit);
 
   { const st = issState(uniNow()); issObj.pos = st.pos; issObj.vel = st.vel; issObj.fwd = V.norm(st.pos); }   // ISS 위치를 카메라보다 먼저
-  updateCamera(hz);
+  tripCamera(dtReal); updateCamera(hz);
   if (!map && rk.q > 2000) { const sh = Math.min(0.25, rk.q / 300000 + rk.windSpeed / 400) * (weather.gust || 0.2); camera.position.x += (Math.random() - 0.5) * sh; camera.position.y += (Math.random() - 0.5) * sh; }
   rocketGroup.visible = !map;
-  const ob = updateOrbitView();
-  if (ob && !ob.escape && rk.lifted) mstate.maxAp = Math.max(mstate.maxAp, ob.ap); else if (ob && ob.escape) mstate.maxAp = Infinity;
+  moonView.update(moonState(rk.clock).pos, rk.pos, camera, V.len(V.add(rk.pos, [camera.position.x, camera.position.y, camera.position.z])) - PLANET.R, map);
+  const ob = updateOrbitView(); updateLanding(paused ? 0 : dtReal * Math.min(warp, 2));
+  if (rk.onMoon) mstate.maxAp = Math.max(mstate.maxAp, rk.geoAlt); else if (ob && !ob.escape && rk.lifted) mstate.maxAp = Math.max(mstate.maxAp, ob.ap); else if (ob && ob.escape) mstate.maxAp = Infinity;
   updateMission();
   if (guideLights) guideLights.material.opacity = 1 - 0.85 * fogK;
   updateWet(paused ? 0 : dtReal, viewAlt);
@@ -1184,5 +1398,5 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
 
 resize();
 setMode('build');
-window.__sim = { renderPass, sun, cam, get rk() { return rk; }, uniNow, advance(dt) { for (let t = 0; t < dt && rk.state === 'flying'; t += 0.1) { if (glide) glide.update(0.1); if (rdv && !docked) rdv.update(uniNow()); rk.update(0.1); simClock += 100; if (docked) holdDocked(rk, uniNow()); else if (canDock(rk, uniNow()).ok) { onDocked(); break; } } }, get rdv() { return rdv; }, get glide() { return glide; }, get docked() { return docked; }, get tier() { return tierKey; }, get world() { return world; }, get mode() { return mode; }, builder, scene, renderer, camera, perf, applyTier, startBench, setSas, startFlight, setMode, get sats() { return sats; } }; // 테스트용
+window.__sim = { get radio() { return radio; }, sound, renderer, get land() { return land; }, get base() { return base; }, startLanding, camera, tick(dt) { rk.clock = simClock; rk.update(dt); simClock += dt * 1000; }, moonView, moonState, mapCam, get trip() { return trip; }, renderPass, sun, cam, get rk() { return rk; }, uniNow, advance(dt) { for (let t = 0; t < dt && rk.state === 'flying'; t += 0.1) { if (glide) glide.update(0.1); if (rdv && !docked) rdv.update(uniNow()); rk.clock = simClock; rk.update(0.1); simClock += 100; if (docked) holdDocked(rk, uniNow()); else if (canDock(rk, uniNow()).ok) { onDocked(); break; } } }, get rdv() { return rdv; }, get glide() { return glide; }, get docked() { return docked; }, get tier() { return tierKey; }, get world() { return world; }, get mode() { return mode; }, builder, scene, renderer, camera, perf, applyTier, startBench, setSas, startFlight, setMode, get sats() { return sats; } }; // 테스트용
 requestAnimationFrame(frame);

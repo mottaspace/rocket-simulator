@@ -1,5 +1,6 @@
 // 3차원 로켓 비행 물리 (행성 중심 = 원점, 단위 m, 배열 [x, y, z])
 // 설계 = { stack: [부품 id, 위→아래], radial: [{ at, id, n }], livery, flame, launch }
+import { MOON, moonState, coast } from './moon.js';
 const { PARTS } = window.Parts;
 
 export const PLANET = { R: 400000, g0: 9.81, atm: 45000, rho0: 1.2, H: 5500 };
@@ -9,6 +10,7 @@ export const SUN = (() => { const l = Math.hypot(0.55, 0.62, 0.56); return [0.55
 const G0 = 9.81, DT = 0.02;
 const AREA = Math.PI * 0.625 * 0.625;
 const CHUTE_AREA = 400, CHUTE_CD = 1.3, CHUTE_SAFE_SPEED = 250, CHUTE_SAFE_ALT = 20000;
+const fmtImpact = v => Math.round(v).toLocaleString('ko-KR');
 const ROT_RATE = 0.9, SAFE_LANDING = 12, RADIAL_DEC_MASS = 50;
 // 실패 기준 (모의 비행으로 맞춘 값 — 자동 비행의 최대값보다 넉넉하게)
 // 엄빌리칼 타워(K134) 위치: 발사장 기준 x(서쪽), 한 변의 절반, 높이(로켓에 맞춰 launchpad.js가 바꿈)
@@ -51,8 +53,8 @@ export function horizon(pos) {
   return { up, north, east: V.cross(north, up) }; // 오른손 좌표계에서 실제 지리상 동쪽
 }
 
-export function orbit(r, v) {
-  const mu = PLANET.mu, rl = V.len(r), v2 = V.dot(v, v);
+export function orbit(r, v, body = PLANET) {
+  const mu = body.mu, rl = V.len(r), v2 = V.dot(v, v);
   const h = V.cross(r, v), hl = V.len(h);
   const eps = v2 / 2 - mu / rl;
   const ev = V.sub(V.mul(V.cross(v, h), 1 / mu), V.mul(r, 1 / rl));
@@ -62,7 +64,7 @@ export function orbit(r, v) {
   const P = e > 1e-6 ? V.mul(ev, 1 / e) : V.norm(r);
   const hn = hl > 1e-9 ? V.mul(h, 1 / hl) : horizon(r).north;
   const Q = V.cross(hn, P);
-  return { e, p, a, eps, P, Q, ap: ra - PLANET.R, pe: rp - PLANET.R, escape: eps >= 0, flat: hl < 1 };
+  return { e, p, a, eps, P, Q, ap: ra - body.R, pe: rp - body.R, escape: eps >= 0, flat: hl < 1 };
 }
 
 
@@ -391,6 +393,10 @@ export class Rocket3D {
     const real = REAL_ROCKETS.find(e => e.key === this.design.real);
     this.seq = real && real.design.stack.join() === this.design.stack.join() ? SEQUENCES[real.key] : null;
     this.hold = false; this.holdT = 0; this.hot = null; this.sepT = -99;
+    // 달: 지금 누구의 중력권에 있는지, 우주 시계(ms), 배속이 클 때 식으로 건너뛸지
+    this.body = 'earth'; this.clock = 0; this.rails = false; this.lunar = { soi: false, orbit: false, tli: false, tliErr: null, loiErr: null, pe: 0, ap: 0 };
+    // 달 착륙: kit = 실은 착륙선 종류, cargo = 착륙선 무게(kg), view = 화면에 그릴 모습, moored = 달 땅에 서 있을 때의 위치 함수, soft = 땅에 닿았을 때 부르는 함수
+    this.kit = null; this.cargo = 0; this.view = null; this.moored = null; this.soft = null; this.lunarShield = false; this.floor = 0;
   }
   // 점화를 이륙 몇 초 전에 하는지 (고체 로켓은 끌 수 없어서 이륙 순간에 켬)
   get ignitionLead() {
@@ -409,7 +415,7 @@ export class Rocket3D {
     return dv;
   }
   // 다음 분리가 '로켓에서 우주선 분리'인지 (소유즈·새턴 5·N1)
-  get craftNext() { return !!(this.seq && this.seq.craft && this.segs.length === 2); }
+  get craftNext() { return !!(!this.view && this.seq && this.seq.craft && this.segs.length === 2); }
   get upperPowered() { return this.segs.slice(1).some(s => s.ids.some(id => PARTS[id].kind === 'engine' && !PARTS[id].ion)); }
 
   get parts() {
@@ -422,12 +428,18 @@ export class Rocket3D {
     }
     return { ...this.design, stack, radial };
   }
-  get r() { return V.len(this.pos); }
-  get alt() { return this.r - PLANET.R; }
-  get speed() { return V.len(this.vel); }
-  get vertSpeed() { return V.dot(this.vel, V.norm(this.pos)); }
-  get horizSpeed() { const up = V.norm(this.pos); return V.len(V.sub(this.vel, V.mul(up, V.dot(this.vel, up)))); }
-  get mass() { return this.segs.reduce((a, s) => a + segMass(s), 0); }
+  // 고도·속도는 지금 끌어당기는 천체(지구 또는 달) 기준
+  get onMoon() { return this.body === 'moon'; }
+  get ground() { return this.onMoon ? MOON : PLANET; }
+  get relPos() { return this.onMoon ? V.sub(this.pos, moonState(this.clock).pos) : this.pos; }
+  get relVel() { return this.onMoon ? V.sub(this.vel, moonState(this.clock).vel) : this.vel; }
+  get r() { return V.len(this.relPos); }
+  get alt() { return this.r - this.ground.R; }
+  get geoAlt() { return V.len(this.pos) - PLANET.R; }
+  get speed() { return V.len(this.relVel); }
+  get vertSpeed() { return V.dot(this.relVel, V.norm(this.relPos)); }
+  get horizSpeed() { const up = V.norm(this.relPos), v = this.relVel; return V.len(V.sub(v, V.mul(up, V.dot(v, up)))); }
+  get mass() { return this.segs.reduce((a, s) => a + segMass(s), this.cargo); }
   get active() { return this.segs[0]; }
   get height() { return this.segs.reduce((a, s) => a + s.ids.reduce((b, id) => b + PARTS[id].h, 0), 0); }
   hasPart(kind) { return this.segs.some(s => has(s, kind)); }
@@ -457,7 +469,7 @@ export class Rocket3D {
     if (this.hasChute && this.chute === 'none') return 'chute';
     return 'none';
   }
-  orbit() { return orbit(this.pos, this.vel); }
+  orbit() { return orbit(this.relPos, this.relVel, this.ground); }
   // 가장 굵은 부품 기준 정면 면적 배수 (굵은 로켓은 공기저항도 큼)
   get areaK() {
     if (this._akV !== this.version) { this._akV = this.version; let w = 1; for (const s of this.segs) for (const id of s.ids) w = Math.max(w, PARTS[id].dw || PARTS[id].w || 1); this._ak = w * w; }
@@ -593,12 +605,40 @@ export class Rocket3D {
     this.log(text, 'bad', { fact, boom: true });
   }
 
+  get burning() { const s = this.active; return !!s && this.ignited && (s.solids.some(x => x.fuel > 0) || s.boosters.some(b => b.attached && b.fuel > (b.reserve || 0)) || (this.throttle > 0 && s.liquid > s.reserve && s.ids.some(id => PARTS[id].kind === 'engine'))); }
+  // 중력권이 바뀌었는지 (지구 ↔ 달)
+  setBody(b) {
+    if (b === this.body) return;
+    this.body = b;
+    if (b === 'moon') { const first = !this.lunar.soi; this.lunar.soi = true; if (first) this.log('달 중력권에 들어왔어요! 이제 달이 더 세게 끌어당겨요.', 'good', { fact: '지구를 떠난 뒤로 계속 느려지던 우주선이 여기서부터 달로 떨어지며 다시 빨라져요.' }); }
+    else this.log('달 중력권을 벗어났어요. 다시 지구가 끌어당겨요.', 'info');
+  }
   update(dt) {
+    if (this.moored && this.state === 'flying') {   // 달 땅에 서 있음: 달과 함께 돌기만 함
+      this.t += dt; this.clock += dt * 1000; [this.pos, this.vel] = this.moored(this.clock); this.thrustNow = this.coreThrust = this.q = this.acc = 0;
+      for (const d of this.debris) this.stepDebris(d, dt); this.debris = this.debris.filter(d => d.life > 0); return;
+    }
+    this.advance(dt);
+    for (const d of this.debris) if (d.rel) d.pos = V.add(this.pos, d.rel);   // 도킹 장면처럼 우주선에 맞춰 움직이는 것
+  }
+  advance(dt) {
+    // 먼 우주에서 엔진을 끄고 시간을 빨리 감을 때: 잘게 나누지 않고 궤도 식으로 한 번에
+    if (this.rails && dt > 0.3 && this.state === 'flying' && this.lifted && !this.hold && !this.hot && !this.rcs && this.geoAlt > PLANET.atm + 5000 && !this.burning) {
+      const c = coast(this, dt), used = dt - c.left;
+      if (used > 0) {
+        this.steer(Math.min(dt, 2), this.relVel, 0); this.q = 0; this.acc = 0; this.thrustNow = 0; this.coreThrust = 0; this.heat *= Math.exp(-used / 4);
+        this.pos = c.pos; this.vel = c.vel; this.clock = c.clock; this.t += used; this.setBody(c.body);
+        this.max.alt = Math.max(this.max.alt, this.geoAlt);
+        for (const d of this.debris) this.stepDebris(d, used);
+        this.debris = this.debris.filter(d => d.life > 0);
+        dt = c.left; if (dt < 1e-6) return;
+      }
+    }
     // dt를 정확히 나눠서 진행 (반올림하면 로켓 시간이 우주 시계와 어긋나 ISS와 멀어짐)
     const n = Math.max(1, Math.ceil(dt / DT - 1e-9)), h = dt / n;
     const late = new Map();   // 이번 계산 도중에 떨어져 나온 부품은 남은 시간만큼만 움직임 (안 그러면 앞으로 튀어 나감)
     for (let i = 0; i < n; i++) {
-      const n0 = this.debris.length, hot = !!this.hot; this.step(h);
+      const n0 = this.debris.length, hot = !!this.hot, c0 = this.clock; this.step(h); this.clock = c0 + h * 1000;
       for (let k = n0; k < this.debris.length; k++) late.set(this.debris[k], (hot ? n - i : n - 1 - i) * h);
     }
     for (const d of this.debris) { const q = late.has(d) ? late.get(d) : dt; if (q > 1e-9) this.stepDebris(d, q); }
@@ -616,12 +656,12 @@ export class Rocket3D {
 
   steer(dt, rel, q) {
     if (this.glideCtl && this.gliding) return;   // 귀환 도우미가 자세를 직접 정함
-    const hz = horizon(this.pos);
+    const hz = horizon(this.relPos);
     if (this.chute === 'open') { this.fwd = V.toward(this.fwd, hz.up, dt * 1.5); return; }
     if (!this.lifted || this.balloon === 'rising') { this.fwd = hz.up; return; }
     const sasOk = this.t >= this.lockSasUntil;
     if (sasOk && this.sas !== 'off' && this.speed > 3) {
-      let target = V.norm(this.vel);
+      let target = V.norm(this.relVel);
       if (this.sas === 'retro') target = V.mul(target, -1);
       this.fwd = V.toward(this.fwd, target, ROT_RATE * dt);
     }
@@ -643,6 +683,7 @@ export class Rocket3D {
   }
 
   step(dt) {
+    if (this.moored) { this.t += dt; return; }   // 계산 도중에 달 땅에 닿음
     if (this.state === 'landed' || this.state === 'crashed') return;
     if (this.hold) {   // 고정된 채 추력 상승
       this.holdT += dt; const k = Math.min(1, this.holdT / 1.6) * this.throttle, a = this.active; this.fwd = horizon(this.pos).up; this.vel = [0, 0, 0];
@@ -653,9 +694,10 @@ export class Rocket3D {
     }
     if (this.hot && (this.hot.t -= dt) <= 0) { this.hot = null; this.separate('stage'); }
     if (this.lit === false && this.t >= this.lockThrottleUntil && this.throttle > 0) { this.lit = true; if (this.active && this.active.liquid > 0 && !this.active.ids.some(id => PARTS[id].look === 'oms')) this.log((this.stageNo + 1 + (this.seq && this.seq.no || 0)) + '단 엔진 점화!', 'info', this.seq && this.seq.sep && this.seq.sep[this.stageNo - 1] ? { fact: this.seq.sep[this.stageNo - 1] } : {}); }
-    const r = this.r, alt = r - PLANET.R, up = V.mul(this.pos, 1 / r);
-    const rho = density(alt), press = rho / PLANET.rho0;
-    this.wind = this.windAt(this.pos, alt); this.windSpeed = V.len(this.wind);
+    if (this.onMoon || this.pos[0] * this.pos[0] + this.pos[1] * this.pos[1] > 3e14) { const d = V.len(V.sub(this.pos, moonState(this.clock).pos)); this.setBody(d < MOON.SOI * (this.onMoon ? 1.01 : 1) ? 'moon' : 'earth'); }
+    const onMoon = this.onMoon, rp = this.relPos, r = V.len(rp), alt = r - this.ground.R, up = V.mul(rp, 1 / r);
+    const rho = onMoon ? 0 : density(alt), press = rho / PLANET.rho0;
+    this.wind = onMoon ? moonState(this.clock).vel : this.windAt(this.pos, alt); this.windSpeed = onMoon ? 0 : V.len(this.wind);
 
     // 고고도 풍선: 바람을 타고 천천히 상승
     if (this.balloon === 'rising') {
@@ -738,13 +780,14 @@ export class Rocket3D {
       const sideA = this.chute === 'open' ? 0 : 0.2 * this.height * 1.25; // 옆면 저항(작은 받음각에서는 작게)
       F = V.sub(F, V.mul(side, 0.5 * rho * V.len(side) * sideA));
     }
-    const g = PLANET.mu / (r * r);
+    const g = this.ground.mu / (r * r);
     let a = V.sub(V.mul(F, 1 / m), V.mul(up, g));
+    if (onMoon) a = V.sub(a, V.mul(moonState(this.clock).pos, MOON.W * MOON.W));   // 달도 지구로 떨어지며 돌고 있으므로 함께 움직임
     if (this.rcs && this.lifted) a = V.add(a, this.rcs);   // 자세 제어 추진기(RCS): 방향을 바꾸지 않고 앞뒤·좌우·위아래로 살짝 밀기
     if (!this.lifted && V.dot(a, up) <= 0) { this.vel = [0, 0, 0]; this.acc = 0; if (this.ignited) this.t += dt; return; }
     this.vel = V.add(this.vel, V.mul(a, dt));
     this.pos = V.add(this.pos, V.mul(this.vel, dt));
-    this.t += dt;
+    this.t += dt; this.clock += dt * 1000;
     this.acc = V.len(V.mul(F, 1 / m)) / G0;
 
     // 열: 공기 밀도의 제곱근 × 속도³에 비례 (시간 상수 4초로 달아오르고 식음)
@@ -753,19 +796,20 @@ export class Rocket3D {
 
     const nalt = this.alt;
     if (!this.lifted && nalt > 0.5) { this.lifted = true; this.log('이륙!', 'good'); }
-    const mx = this.max;
-    if (nalt > mx.alt) mx.alt = nalt;
+    const mx = this.max, far = onMoon ? this.geoAlt : nalt;
+    if (far > mx.alt) mx.alt = far;
     if (this.speed > mx.vel) mx.vel = this.speed;
     if (this.q > mx.q) mx.q = this.q;
     if (this.heat > mx.heat) mx.heat = this.heat;
     const hs = this.horizSpeed; if (hs > mx.hvel) mx.hvel = hs;
     if (this.q > 2000 && this.aoa > mx.aoa) mx.aoa = this.aoa;
 
+    if (onMoon) return this.moonStep(nalt, up);
     // 실패 판정
     if (this.q > LIMITS.maxQ * (this.aoa > Math.PI / 2 ? 1.6 : 1)) return this.destroy('maxq', '공기 압력이 너무 커서 기체가 부서졌어요! (최대 동압 ' + Math.round(this.q / 1000) + ' kPa)', '빠르게 날수록 공기가 세게 부딪혀요. 실제 로켓은 공기가 짙은 낮은 고도에서 일부러 추력을 줄여 "최대 동압(Max-Q)"을 넘기지 않아요.');
     if (this.q * Math.sin(this.aoa) > LIMITS.sideLoad && this.chute !== 'open' && !this.gliding) return this.destroy('aoa', '옆으로 받는 바람에 기체가 꺾였어요! (받음각 ' + Math.round(this.aoa * 57.3) + '°)', '빠를 때 로켓을 급하게 기울이면 옆면에 엄청난 공기 힘이 걸려요. 공기가 짙을 땐 날아가는 방향과 거의 같게 유지해야 해요.');
-    const shield = this.hasPart('shield') || this.segs.some(s => s.ids.some(id => PARTS[id].glider));
-    if (this.heat > (shield ? LIMITS.heatShield : LIMITS.heatNoShield) && this.vertSpeed < 0) return this.destroy('heat', '재진입 열에 기체가 타 버렸어요! (' + Math.round(this.heat) + ' °C)', '우주에서 돌아올 때는 공기가 압축되며 엄청 뜨거워져요. 캡슐 아래에 열 방패를 달고, 너무 가파르게 들어오지 않아야 해요.');
+    const hotMax = this.lunarShield ? 6000 : LIMITS.heatShield, shield = this.hasPart('shield') || this.segs.some(s => s.ids.some(id => PARTS[id].glider));
+    if (this.heat > (shield ? hotMax : LIMITS.heatNoShield) && this.vertSpeed < 0) return this.destroy('heat', '재진입 열에 기체가 타 버렸어요! (' + Math.round(this.heat) + ' °C)', '우주에서 돌아올 때는 공기가 압축되며 엄청 뜨거워져요. 캡슐 아래에 열 방패를 달고, 너무 가파르게 들어오지 않아야 해요.');
     // 발사탑 충돌 (강풍에 밀려서)
     if (nalt < PAD_TOWER.h && this.lifted) {
       // 발사장 근처에서는 월드 x·z가 곧 동서·남북 (발사장은 [0, R, 0])
@@ -791,11 +835,27 @@ export class Rocket3D {
       this.log(this.fail.text, 'bad');
       return;
     }
-    if (this.lifted && nalt <= 0) {
-      this.pos = V.mul(V.norm(this.pos), PLANET.R);
+    if (this.lifted && nalt <= this.floor) {
+      this.pos = V.mul(V.norm(this.pos), PLANET.R + this.floor);
       this.impact = this.speed; this.vel = [0, 0, 0];
       if (this.impact <= SAFE_LANDING) { this.state = 'landed'; this.log('무사히 착륙했어요! (' + this.impact.toFixed(1) + ' m/s)', 'good'); }
       else { this.state = 'crashed'; this.fail = this.fail || { code: 'ground', text: '지면에 ' + Math.round(this.impact) + ' m/s로 부딪혔어요.' }; this.log('지면에 부딪혔어요… (' + this.impact.toFixed(0) + ' m/s)', 'bad'); }
+    }
+  }
+
+  // 달 중력권 안: 공기가 없으니 궤도에 들었는지, 표면에 닿았는지만 봄
+  moonStep(nalt) {
+    if (this.soft || this.kit) {   // 착륙선: 땅의 높낮이까지 따짐
+      const M = moonState(this.clock), rel = V.sub(this.pos, M.pos), g = this.terrain ? this.terrain(rel) : nalt;
+      if (g <= 0 && this.soft) { const w = [-MOON.W * rel[1], MOON.W * rel[0], 0]; if (this.soft(V.len(V.sub(V.sub(this.vel, M.vel), w)))) return; }
+      if (g > 0 && nalt > -200) nalt = Math.max(nalt, 0.01);
+    }
+    const ob = this.orbit(), L = this.lunar;
+    if (!ob.escape) { L.pe = ob.pe; L.ap = ob.ap; }
+    if (!L.orbit && !ob.escape && ob.pe > 2000 && ob.ap < MOON.SOI * 0.5) { L.orbit = true; this.log('달 궤도 진입 성공!', 'good', { fact: '달을 처음 돈 사람은 1968년 아폴로 8호의 세 우주비행사예요.' }); }
+    if (nalt <= 0) {
+      this.impact = this.speed; const M = moonState(this.clock); this.pos = V.add(M.pos, V.mul(V.norm(this.relPos), MOON.R)); this.vel = M.vel.slice();
+      this.destroy('moon', '달 표면에 초속 ' + fmtImpact(this.impact) + ' m로 부딪혔어요.', '달에는 공기가 없어서 낙하산이 소용없어요. 오직 엔진으로만 속도를 줄여 내려야 해요.');
     }
   }
 
@@ -819,6 +879,12 @@ export class Rocket3D {
   }
 
   stepDebris(d, dt) {
+    if (d.rel) return;
+    if (d.moon) {   // 달 가까이에서 떼어 낸 것: 달 기준으로 떨어짐
+      if (!d.mr) { const M0 = moonState(this.clock - dt * 1000); d.mr = V.sub(d.pos, M0.pos); d.mv = V.sub(d.vel, M0.vel); }
+      const n = Math.max(1, Math.ceil(dt / 0.1)), h = dt / n; for (let i = 0; i < n; i++) { d.mv = V.add(d.mv, V.mul(d.mr, -MOON.mu / V.len(d.mr) ** 3 * h)); d.mr = V.add(d.mr, V.mul(d.mv, h)); }
+      const M = moonState(this.clock); d.pos = V.add(M.pos, d.mr); d.vel = V.add(M.vel, d.mv); d.fwd = V.norm(V.rot(d.fwd, [0, 0, 1], d.spin * dt)); d.life -= dt; if (V.len(d.mr) < MOON.R) d.life = 0; return;
+    }
     const steps = Math.max(1, Math.round(dt / 0.05)), h = dt / steps;
     if (d.lander) {
       for (let i = 0; i < steps && !d.lander.result; i++) landerStep(d, h);
@@ -840,6 +906,7 @@ export class Rocket3D {
   // 비행이 끝났을 때 결과 설명
   diagnose() {
     const lines = [];
+    if (this.lunar.home && this.state === 'landed') return { title: '임무 성공: 달에 다녀왔어요!', lines: [(this.lunar.site || '달') + '에 내렸다가 ' + (this.floor ? '바다에 무사히 착수했어요.' : '무사히 돌아왔어요.') + ' 지구를 떠난 지 ' + Math.round(this.t / 3600) + '시간 만이에요(게임 시간).', (this.lunar.samples ? '월석을 가지고 왔어요. ' : '') + '내려앉는 속도 초속 ' + (this.impact || 0).toFixed(1) + ' m'], fact: '아폴로 11호의 비행은 8일 3시간이 걸렸어요. 1972년까지 여섯 번 착륙해 열두 명이 달을 걸었어요.' };
     if (this.fail && this.fail.code !== 'ground') return { title: '비행 실패', lines: [this.fail.text], fact: this.fail.fact };
     if (this.deployedSat && this.deployedSat.ok) return { title: '임무 성공: 위성 배치!', lines: ['위성이 궤도를 돌고 있어요.'] };
     if (this.state === 'landed' && this.touchdown) return { title: this.orbited ? '임무 성공: 궤도 비행 후 활주로 착륙!' : '활주로 착륙 성공', lines: ['내려앉는 속도 초속 ' + this.touchdown.vs.toFixed(1) + ' m · 활주로 중심선에서 ' + Math.abs(this.touchdown.cross).toFixed(0) + ' m'] };
@@ -863,7 +930,7 @@ export class Rocket3D {
 // 자동 비행: 중력 선회로 궤도까지. 공기가 짙을 땐 받음각을 작게 유지
 export class Autopilot {
   // opts.planeN: 맞출 궤도면의 법선(예: ISS 궤도면), opts.pe: 원형화를 끝낼 근지점
-  constructor(rk, targetAp = 65000, opts = {}) { this.rk = rk; this.phase = 'asc'; this.targetAp = targetAp; this.planeN = opts.planeN || null; this.peTarget = opts.pe || 50000; }
+  constructor(rk, targetAp = 65000, opts = {}) { this.rk = rk; this.phase = 'asc'; this.targetAp = targetAp; this.keep = !!opts.keep; this.planeN = opts.planeN || null; this.peTarget = opts.pe || 50000; }
   get label() { return { balloon: '풍선 상승 중', asc: '상승·중력 선회', coast: '원지점까지 관성 비행', circ: '궤도 원형화 가속', guide: '궤도로 가속 중', done: '궤도 진입 완료' }[this.phase] || ''; }
   update() {
     const rk = this.rk;
@@ -910,7 +977,7 @@ export class Autopilot {
     const act = rk.nextAction;
     if (act === 'boosters' && rk.active.boosters.every(b => !b.attached || b.fuel <= (b.reserve || 0))) rk.stage();
     else if (act === 'stage' && this.phase === 'guide') this.sequence(rk, ob);
-    else if (act === 'stage' && (rk.stageFuelFrac === 0 || this.phase === 'done')) rk.stage();
+    else if (act === 'stage' && (rk.stageFuelFrac === 0 || (this.phase === 'done' && !this.keep))) rk.stage();
     else if (act === 'deploy' && this.phase === 'done') rk.stage();
   }
   // 실제 로켓처럼 단을 이어 가며 쉬지 않고 가속: 남은 시간 동안 목표 고도에서 수직 속도가 0이 되도록 기울기와 추력을 정함
