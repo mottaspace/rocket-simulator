@@ -1,6 +1,7 @@
 // 달 착륙선·블록 D·우주비행사·탐사 장비 모형 (실제의 약 1/3 크기, 로켓 모형과 같은 비율)
 import * as THREE from './vendor/three.module.min.js';
 import { mat, stdMat, cyl, bell, buildRocket } from './rocketModel.js';
+import { hasLM, lmParts } from './lmModel.js';
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z), M = (g, m, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh(g, typeof m === 'string' ? mat(m) : m); o.position.set(x, y, z); return o; };
 const once = f => { let v; return () => v || (v = f()); };
 const gold = once(() => stdMat({ color: 0xd9a441, roughness: 0.38, metalness: 0.85, flatShading: true })), amber = once(() => stdMat({ color: 0x9a5f22, roughness: 0.45, metalness: 0.75, flatShading: true })), grey = once(() => stdMat({ color: 0xb9bcc2, roughness: 0.6, metalness: 0.35, flatShading: true })), dark = once(() => stdMat({ color: 0x24262b, roughness: 0.7, metalness: 0.3, flatShading: true })), suit = once(() => stdMat({ color: 0xeeeeea, roughness: 0.9 })), visor = once(() => stdMat({ color: 0xc98a1e, roughness: 0.12, metalness: 1 })), green = once(() => stdMat({ color: 0x6d7763, roughness: 0.75, metalness: 0.2 })), silver = once(() => stdMat({ color: 0xdadde2, roughness: 0.3, metalness: 0.9, flatShading: true }));
@@ -8,7 +9,20 @@ function rod(a, b, r, m) { const d = new THREE.Vector3().subVectors(b, a), o = M
 // 구겨진 금박: 꼭짓점을 조금씩 흩뜨림
 function crumple(g, k) { const p = g.attributes.position, seen = {}; for (let i = 0; i < p.count; i++) { const key = [p.getX(i), p.getY(i), p.getZ(i)].map(v => v.toFixed(3)).join(); const q = seen[key] || (seen[key] = [0, 0, 0].map((_, j) => (Math.sin(i * 12.9898 + j * 78.233) * 43758.5453 % 1) * k)); p.setXYZ(i, p.getX(i) + q[0], p.getY(i) + q[1], p.getZ(i) + q[2]); } g.computeVertexNormals(); return g; }
 
+// 하강단 앞쪽 비스듬한 면의 글자와 국기
+const sticker = once(() => { const cv = document.createElement('canvas'); cv.width = 256; cv.height = 152; const c = cv.getContext('2d'); c.fillStyle = '#f4f3ee'; c.fillRect(0, 0, 256, 152); c.fillStyle = '#15161a'; c.font = '800 54px Arial'; c.textAlign = 'center'; c.fillText('UNITED', 128, 64); c.fillText('STATES', 128, 126); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return stdMat({ map: t, roughness: 0.7 }); });
+const flagMat = once(() => stdMat({ map: flagTexture('lm'), roughness: 0.7 }));
+function foldedLegs(g) { for (let i = 0; i < 4; i++) { const L = new THREE.Group(); L.rotation.y = -i * Math.PI / 2; L.add(rod(V3(0.66, 0.96, 0), V3(0.56, 0.18, 0), 0.03, gold()), M(new THREE.CylinderGeometry(0.15, 0.12, 0.05, 20), gold(), 0.56, 0.16, 0)); g.add(L); } }
+function lmDescentReal(folded) {
+  const g = folded ? lmParts('base') : lmParts('base', 'leg'); if (folded) foldedLegs(g);
+  for (const s of [-1, 1]) { const p = M(new THREE.PlaneGeometry(0.27, 0.16), s > 0 ? sticker() : flagMat(), 0.66 * Math.SQRT1_2, 0.66, s * 0.66 * Math.SQRT1_2); p.rotation.y = Math.PI / 2 - s * Math.PI / 4; g.add(p); }
+  return g;
+}
+function lmAscentReal() { const g = lmParts('asc'); g.add(bell(0.05, 0.11, 0.14, 18, -0.02)); return g; }
+const DOCK = () => hasLM() ? 0.965 : 1.15;   // 상승단 바닥에서 도킹 고리까지
+
 function lmDescent(folded) {
+  if (hasLM()) return lmDescentReal(folded);
   const g = new THREE.Group(), box = M(crumple(new THREE.CylinderGeometry(0.66, 0.66, 0.5, 8, 3), 0.02), gold(), 0, 0.75, 0); box.rotation.y = Math.PI / 8; g.add(box);
   const top = M(new THREE.CylinderGeometry(0.6, 0.66, 0.04, 8), dark(), 0, 1.0, 0); top.rotation.y = Math.PI / 8; g.add(top);
   for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2 + Math.PI / 4; const p = M(new THREE.BoxGeometry(0.34, 0.36, 0.03), i % 2 ? dark() : amber(), Math.cos(a) * 0.615, 0.76, Math.sin(a) * 0.615); p.rotation.y = Math.PI / 2 - a; g.add(p); }
@@ -25,6 +39,7 @@ function lmDescent(folded) {
   return g;
 }
 function lmAscent() {   // 바닥 y = 0
+  if (hasLM()) return lmAscentReal();
   const g = new THREE.Group(), cab = M(new THREE.CylinderGeometry(0.37, 0.37, 0.62, 12), grey(), 0.16, 0.5, 0); cab.rotation.z = Math.PI / 2; g.add(cab);
   g.add(M(new THREE.BoxGeometry(0.62, 0.66, 0.66), grey(), -0.12, 0.5, 0), M(new THREE.BoxGeometry(0.34, 0.52, 0.52), dark(), -0.5, 0.5, 0));
   for (const s of [-1, 1]) { g.add(M(new THREE.SphereGeometry(0.22, 14, 10), amber(), -0.08, 0.3, s * 0.44), M(new THREE.BoxGeometry(0.34, 0.4, 0.14), s > 0 ? grey() : dark(), -0.1, 0.66, s * 0.4)); }
@@ -61,7 +76,7 @@ const craftOf = (ids, livery, q) => buildRocket({ stack: ids, radial: [], livery
 // 비행체 모습: rk.view
 export function buildView(rk, q) {
   const g = new THREE.Group(), v = rk.view, lv = rk.design.livery, N = (y, s) => [[0, y, 0, s, 'core']];
-  if (v === 'csm+lm' || v === 'csm+asc' || v === 'csm+lk') { const ids = rk.parts.stack, c = craftOf(ids, lv, q), h = c.height; g.add(c.group, v === 'csm+lm' ? flip(new THREE.Group().add(lmDescent(false), up(lmAscent(), 1)), h + 2.15) : v === 'csm+asc' ? flip(lmAscent(), h + 1.15) : flip(lkAscent(), h + 1.35)); return done(g, h + (v === 'csm+lm' ? 2.15 : 1.2), c.nozzles, c.coreR); }
+  if (v === 'csm+lm' || v === 'csm+asc' || v === 'csm+lk') { const ids = rk.parts.stack, c = craftOf(ids, lv, q), h = c.height; g.add(c.group, v === 'csm+lm' ? flip(new THREE.Group().add(lmDescent(false), up(lmAscent(), 1)), h + 1 + DOCK()) : v === 'csm+asc' ? flip(lmAscent(), h + DOCK()) : flip(lkAscent(), h + 1.35)); return done(g, h + (v === 'csm+lm' ? 2.15 : 1.2), c.nozzles, c.coreR); }
   if (v === 'lok+lk') { const c = craftOf(rk.segs[1].ids, lv, q); g.add(blockD(), up(new THREE.Group().add(lkLegs(), up(lkAscent(), 0.3)), 1.9), up(c.group, 3.55)); return done(g, 3.55 + c.height, N(0.03, 0.6)); }
   if (v === 'lm') { g.add(lmDescent(false), up(lmAscent(), 1)); return done(g, 2.15, N(0.24, 0.5)); }
   if (v === 'lmAsc') { g.add(lmAscent()); return done(g, 1.15, N(0, 0.26)); }

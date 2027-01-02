@@ -60,11 +60,11 @@ export class RocketSound {
   }
 
   // 매 프레임: thrust 0~1(추력 비율), dens 공기 밀도 비율, dist 카메라 거리(m), q 동압(Pa), ion 이온엔진만 켜짐
-  update({ thrust, dens, dist, q, ion, paused, cabin }) {
+  update({ thrust, dens, dist, q, ion, paused, cabin, talk }) {
     if (!this.ready || !this.on) return;
     const t = this.ctx.currentTime, air = Math.min(1, Math.pow(Math.max(0, dens), 0.6));
     const near = 1 / (1 + Math.max(0, dist - 25) / 120);
-    const k = paused ? 0 : 1;
+    const k = paused ? 0 : talk ? 0.3 : 1;   // 교신이 나오는 동안은 엔진·바람 소리를 낮춰 목소리가 잘 들리게 함
     const eng = ion ? 0 : thrust * Math.max(air, cabin ? 0.3 : 0) * k;   // 달 탐사 중에는 우주에서도 선체를 타고 전해지는 떨림이 들림
     this.rumbleG.gain.setTargetAtTime(0.9 * eng * (0.6 + 0.4 * near), t, 0.08);
     this.roarG.gain.setTargetAtTime(0.55 * eng * near * (cabin && air < 0.3 ? 0.25 : 1), t, 0.08);

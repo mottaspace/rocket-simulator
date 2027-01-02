@@ -25,6 +25,7 @@ import { MoonView } from './moonview.js';
 import { Landing, KIT } from './landing.js';
 import { MoonBase } from './moonbase.js';
 import { buildView, buildPiece, buildAstronaut, poseAstronaut } from './lander.js';
+import { lmReady } from './lmModel.js';
 
 const { PARTS } = window.Parts;
 const $ = id => document.getElementById(id);
@@ -67,6 +68,7 @@ sun.shadow.bias = -0.0003; sun.shadow.radius = 299 / 84;   // 뜻은 shading.js 
 scene.add(hemi, sun, sun.target); camera.layers.enable(FX_LAYER);
 // NASA 지구 사진을 먼저 불러옴 (실패하면 코드로 만든 행성으로 대신)
 const earth = await loadEarth(tierKey).catch(e => { console.warn('지구 사진을 불러오지 못했어요', e); return null; });
+await lmReady;
 let world = new World(scene, tier, renderer, earth);
 // 시간대(낮·노을·밤): 하늘·조명탑·엔진 불빛
 let timeKey = TIMES[store.get('rocket3d.time', 'day')] ? store.get('rocket3d.time', 'day') : 'day';
@@ -105,7 +107,7 @@ let trip = null, tripAuto = true, moonPath = null, moonPathAt = 0;
 let land = null, base = null, mate = null, walker = null, lastRank = 0;
 function clearLanding() {
   if (base) base.dispose(); if (mate) scene.remove(mate.group); if (walker) rocketGroup.remove(walker);
-  land = base = mate = walker = null; lastRank = 0; if (radio) { radio.reset(); if (rk && rk.kit && targetMoon) radio.preload(); }
+  land = base = mate = walker = null; lastRank = 0; if (radio) { radio.reset(); }
 }
 function startLanding() {
   if (!rk || !rk.kit || !rk.onMoon || land) return;
@@ -245,6 +247,8 @@ for (const lz of LZ_LIST) (() => {   // 발사장 옆 착륙장: 콘크리트 �
   guideLights = buildGuideLights(pts); landingGroup.add(guideLights);
 })();
 let barges = [];
+// 발사장 둘레의 산과 바다 높이에 맞춰 닿게 함 (달 여행의 착수는 따로 정함)
+function setFloor() { if (!trip) { const f = rk && rk.alt < 3000 && !rk.onMoon ? world.floorAt(rk.pos) : null; rk.floor = f == null ? 0 : f; } }
 function addBarge(pos) {   // 해상 착륙선: 넓은 갑판 + X + 양쪽 방벽
   const g = new THREE.Group(), dark = new THREE.MeshStandardMaterial({ color: 0x2f3236, roughness: 0.8, metalness: 0.3 });
   const hull = new THREE.Mesh(new THREE.BoxGeometry(16, 3, 26), dark); hull.position.y = -1.5; g.add(hull);
@@ -405,6 +409,7 @@ function startFlight(d, name) {
   trip = null; tripAuto = true; moonPath = null; rk.clock = simClock; rk.rails = targetMoon; clearLanding();
   // 달 탐사를 떠나는 새턴 5와 N1은 처음부터 착륙선을 싣고 감
   if (targetMoon && (design.real === 'saturn' || design.real === 'n1')) { rk.kit = design.real === 'n1' ? 'lk' : 'lm'; rk.cargo = KIT[rk.kit].mass + (KIT[rk.kit].dMass || 0); }
+  if (rk.kit === 'lm') radio.preload();   // 교신 음성은 로켓 종류가 정해진 뒤에 미리 받음
   if (targetMoon) moonView.loadPhoto(tierKey === 'high');
   if (targetMoon) moonView.ensure(MOON_BAKE[tierKey], tierKey !== 'low'); else if (!moonView.size) moonView.ensure(1024, false);
   gearT = 0; chuteT = 0; chuteGone = 0; tdShown = false;
@@ -670,7 +675,7 @@ function bindQuality() {
 }
 function showMenu() {
   if (mode === 'build') {
-    sheet('<h2>메뉴</h2>' + qualityHtml() + '<p class="muted">부품 누르기: 쌓기 · 로켓의 부품 누르기: 선택(▲▼ 이동, 🗑 삭제) · 측면 부스터: 탱크를 선택하고 누르면 옆에 붙어요(대칭 2·3·4).</p>',
+    sheet('<h2>메뉴</h2>' + qualityHtml() + '<p class="muted">부품 누르기: 쌓기 · 로켓의 부품 누르기: 선택(▲▼ 이동, 🗑 삭제) · 측면 부스터: 탱크를 선택하고 누르면 옆에 붙어요(대칭 2·3·4).</p><p class="muted" style="font-size:11px">지도·모형 출처: NASA · Contains modified Copernicus Sentinel data 2026 · USGS SRTM · NOAA ETOPO1</p>',
       [{ label: '성능 측정 (40초)', fn: startBench }, { label: '2D 버전', fn: () => { location.href = '../index.html'; } }, { label: '모따 홈페이지', fn: () => { location.href = 'https://spacemotta.com/shopinfo/rocket.html'; } }, { label: '닫기', primary: true }]);
   } else {
     sheet('<h2>비행 메뉴</h2><p class="muted">로켓: ' + esc(designName) + '</p>' + qualityHtml() +
@@ -783,6 +788,10 @@ function updateCamera(hz) {
       if (h < 0.5) camera.position.add(v3(V.mul(hz.up, 0.5 - h)));
     }
     camera.up.copy(v3(hz.up)); camera.lookAt(target);
+  }
+  if (!map && !rk.onMoon) {   // 산이나 바닷속으로 카메라가 들어가지 않게
+    const cp = V.add(rk.pos, [camera.position.x, camera.position.y, camera.position.z]), f = V.len(cp) - PLANET.R < 3000 ? world.floorAt(cp) : null, h = f == null ? 1 : V.len(cp) - PLANET.R - f;
+    if (h < 1) { const t = follow ? V.sub(follow.pos, rk.pos) : V.mul(rk.fwd, rocketModel.height * 0.5); camera.position.add(v3(V.mul(V.norm(cp), 1 - h))); camera.lookAt(v3(t)); }
   }
   camera.updateMatrixWorld();
 }
@@ -1255,7 +1264,7 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
     if (rdv && !docked) warp = Math.min(warp, rdv.update(uniNow()));
     if (rcsDir && !docked) rk.rcs = rcsVec(rcsDir); else if (!rdv && !glide && !trip) rk.rcs = null;
     if (rk.ignited && mstate.windowLaunch == null) mstate.windowLaunch = launchWindow(uniNow()).open;
-    rk.clock = simClock; rk.update(dtReal * warp);
+    setFloor(); rk.clock = simClock; rk.update(dtReal * warp);
     if (rk.lunar.orbit && !mstate.moonShown && rk.state === 'flying' && (!trip || trip.phase === 'done')) { mstate.moonShown = true; sound.beep(true); setTimeout(() => { if (mode === 'flight' && rk.onMoon && rk.state === 'flying') showLunarOrbit(); }, 2500); }
     if (docked) holdDocked(rk, uniNow() + dtReal * warp * 1000);
     else if (rk.lifted && (rdv || rcsDir || targetISS) && canDock(rk, uniNow() + dtReal * warp * 1000).ok) onDocked();
@@ -1296,7 +1305,7 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
   tEl.textContent = countdown ? 'T−' + (countdown.wait ? COUNT_FROM : Math.max(1, Math.floor(countdown.left))) : rk.ignited ? (innerWidth < 600 && rk.t - ignT >= 3600 ? '' : 'T+ ') + fmtClock(rk.t - ignT) : '대기';
   const ionOnly = rk.coreThrust > 0 && rk.active && rk.active.ids.some(id => PARTS[id].ion);
   if (follow) sound.update({ thrust: follow.lander ? follow.lander.burn : 0, dens: Math.exp(-Math.max(0, followAlt) / 9000), dist: cam.dist, q: 0, ion: false, paused });
-  else sound.update({ thrust: rk.thrustNow > 0 ? Math.min(1, 0.35 + 0.65 * rk.throttle + (rk.thrustNow - rk.coreThrust > 0 ? 0.3 : 0)) : 0, dens: Math.exp(-Math.max(0, alt) / 9000), dist: map ? 600 : cam.dist, q: rk.q, ion: ionOnly, paused, cabin: !!trip });
+  else sound.update({ thrust: rk.thrustNow > 0 ? Math.min(1, 0.35 + 0.65 * rk.throttle + (rk.thrustNow - rk.coreThrust > 0 ? 0.3 : 0)) : 0, dens: Math.exp(-Math.max(0, alt) / 9000), dist: map ? 600 : cam.dist, q: rk.q, ion: ionOnly, paused, cabin: !!trip, talk: !!(radio.now && radio.now.src) });
   const moonTour = !!rk.kit && targetMoon && rk.state === 'flying' && (!!trip || rk.kit === 'lm' && rk.lifted);
   if (rk.kit === 'lm' && targetMoon) for (const c of cues(rk, trip, land)) radio.play(c);
   radio.update(moonTour && !!trip || (rk.state === 'landed' && !!radio.now), paused);
@@ -1398,5 +1407,5 @@ function flightFrame(dtReal, dtMs = dtReal * 1000) {
 
 resize();
 setMode('build');
-window.__sim = { get radio() { return radio; }, sound, renderer, get land() { return land; }, get base() { return base; }, startLanding, camera, tick(dt) { rk.clock = simClock; rk.update(dt); simClock += dt * 1000; }, moonView, moonState, mapCam, get trip() { return trip; }, renderPass, sun, cam, get rk() { return rk; }, uniNow, advance(dt) { for (let t = 0; t < dt && rk.state === 'flying'; t += 0.1) { if (glide) glide.update(0.1); if (rdv && !docked) rdv.update(uniNow()); rk.clock = simClock; rk.update(0.1); simClock += 100; if (docked) holdDocked(rk, uniNow()); else if (canDock(rk, uniNow()).ok) { onDocked(); break; } } }, get rdv() { return rdv; }, get glide() { return glide; }, get docked() { return docked; }, get tier() { return tierKey; }, get world() { return world; }, get mode() { return mode; }, builder, scene, renderer, camera, perf, applyTier, startBench, setSas, startFlight, setMode, get sats() { return sats; } }; // 테스트용
+window.__sim = { get radio() { return radio; }, sound, renderer, get land() { return land; }, get base() { return base; }, startLanding, camera, tick(dt) { setFloor(); rk.clock = simClock; rk.update(dt); simClock += dt * 1000; }, moonView, moonState, mapCam, get trip() { return trip; }, renderPass, sun, cam, get rk() { return rk; }, uniNow, advance(dt) { for (let t = 0; t < dt && rk.state === 'flying'; t += 0.1) { if (glide) glide.update(0.1); if (rdv && !docked) rdv.update(uniNow()); rk.clock = simClock; rk.update(0.1); simClock += 100; if (docked) holdDocked(rk, uniNow()); else if (canDock(rk, uniNow()).ok) { onDocked(); break; } } }, get rdv() { return rdv; }, get glide() { return glide; }, get docked() { return docked; }, get tier() { return tierKey; }, get world() { return world; }, get mode() { return mode; }, builder, scene, renderer, camera, perf, applyTier, startBench, setSas, startFlight, setMode, get sats() { return sats; } }; // 테스트용
 requestAnimationFrame(frame);

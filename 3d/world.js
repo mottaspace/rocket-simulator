@@ -4,12 +4,13 @@ import { PLANET, V } from './physics3d.js';
 import { PAD_ORIGIN } from './surfaces.js';
 import { toFx } from './shading.js';
 import { LaunchComplex, PAD_TERRAIN_R } from './launchpad.js';
+import { RANGE, LAND_GLSL, Terrain, loadLand, landUniforms, redMap, bilinear, treeGeometry, platDist } from './terrain.js';
 
 const DPR = window.devicePixelRatio || 1;
 export const TIERS = {
-  high:   { key: 'high',   name: '높음', pixelRatio: Math.min(DPR, 2),    planet: [256, 128], cap: [64, 128], oct: 8, bake: 4096, shadows: true,  bloom: true,  particles: 500, puffs: 260, stars: 5000, trees: 900 },
-  medium: { key: 'medium', name: '중간', pixelRatio: Math.min(DPR, 1.25), planet: [160, 80],  cap: [40, 80],  oct: 7, bake: 2048, shadows: false, bloom: false, particles: 220, puffs: 110, stars: 2500, trees: 350 },
-  low:    { key: 'low',    name: '낮음', pixelRatio: Math.min(DPR, 1) * 0.6, planet: [96, 48], cap: [24, 48], oct: 6, bake: 1024, shadows: false, bloom: false, particles: 90, puffs: 30, stars: 1200, trees: 100 },
+  high:   { key: 'high',   name: '높음', pixelRatio: Math.min(DPR, 2),    planet: [256, 128], cap: [64, 128], oct: 8, bake: 8192, shadows: true,  bloom: true,  particles: 500, puffs: 260, stars: 5000, trees: 3200 },
+  medium: { key: 'medium', name: '중간', pixelRatio: Math.min(DPR, 1.25), planet: [160, 80],  cap: [40, 80],  oct: 7, bake: 2048, shadows: false, bloom: false, particles: 220, puffs: 110, stars: 2500, trees: 1100 },
+  low:    { key: 'low',    name: '낮음', pixelRatio: Math.min(DPR, 1) * 0.6, planet: [96, 48], cap: [24, 48], oct: 6, bake: 1024, shadows: false, bloom: false, particles: 90, puffs: 30, stars: 1200, trees: 260 },
 };
 export const TIER_ORDER = ['high', 'medium', 'low'];
 export const PAD = [0, PLANET.R, 0];
@@ -69,7 +70,7 @@ vec4 sampleSph(sampler2D t, vec3 n, float du){
 
 // ── NASA 지구 사진 (NASA Earth Observatory: Blue Marble Next Generation, Earth at Night 2012) ──
 // 발사장(게임 좌표 +y)이 나로우주센터(북위 34.43°, 동경 127.53°)에 오도록 지구를 돌려 붙인다
-export const LAUNCH_SITE = { name: '나로우주센터', lat: 34.43, lon: 127.53 };
+export const LAUNCH_SITE = { name: '나로우주센터', lat: 34.43243, lon: 127.53524 };
 function earthBasis() {
   const f = LAUNCH_SITE.lat * Math.PI / 180, l = LAUNCH_SITE.lon * Math.PI / 180;
   const up = [Math.cos(f) * Math.cos(l), Math.cos(f) * Math.sin(l), Math.sin(f)];
@@ -94,15 +95,16 @@ function imageData(image) {
   const c = cv.getContext('2d', { willReadFrequently: true }); c.drawImage(image, 0, 0);
   return c.getImageData(0, 0, cv.width, cv.height);
 }
+const PHONE = Math.min(screen.width, screen.height) < 600;
 export async function loadEarth(tierKey, base = 'textures/') {
-  const L = new THREE.TextureLoader();
+  const L = new THREE.TextureLoader(), big = tierKey === 'high' && !PHONE;
   const load = (f, srgb) => L.loadAsync(base + f).then(t => { t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = THREE.RepeatWrapping; t.minFilter = THREE.LinearFilter; t.generateMipmaps = false; return t; });
-  const [day, water, night, daySmall, clouds] = await Promise.all([
-    load(tierKey === 'high' ? 'earth_day_4096.jpg' : 'earth_day_2048.jpg', true), load('earth_water_2048.png', false), load('earth_night_2048.jpg', true),
-    tierKey === 'high' ? load('earth_day_2048.jpg', true) : null,
+  const [day, water, night, clouds, land] = await Promise.all([
+    load(big ? 'earth_day_8192.jpg' : tierKey === 'low' || (PHONE && tierKey !== 'high') ? 'earth_day_2048.jpg' : 'earth_day_4096.jpg', true), load('earth_water_4096.png', false), load('earth_night_2048.jpg', true),
     load('earth_clouds_2048.jpg', false).catch(() => null),   // 없으면 코드로 만든 구름
+    loadLand(PHONE && tierKey === 'high' ? 'medium' : tierKey, base).catch(e => { console.warn('발사장 둘레 지형을 불러오지 못했어요', e); return null; }),
   ]);
-  return { day, water, night, clouds, dayImg: imageData((daySmall || day).image), waterImg: imageData(water.image) };
+  return { day, water, night, clouds, land, waterMap: redMap(water.image, 2048, 1024), dayImg: land ? null : imageData(day.image) };
 }
 
 // 행성 표면·구름 무늬를 시작할 때 한 번만 텍스처로 구워 둔다 (매 프레임 잡음 계산을 피해 휴대폰에서도 가볍게)
@@ -144,35 +146,22 @@ void main(){
   renderer.setRenderTarget(cloud); renderer.render(sc, cam);
   renderer.setRenderTarget(prevTarget); renderer.toneMapping = prevTM;
   mat.dispose(); quad.geometry.dispose();
+  if (earth) for (const t of [earth.day, earth.night, earth.water, earth.clouds]) if (t) t.dispose();   // 구운 뒤에는 원본을 그래픽 메모리에서 내림
   return { surf, cloud };
 }
 
 // 지구를 비추는 햇빛 방향. 달로 오가는 먼 우주에서는 지구의 밤 쪽만 보이는 날에도
 // 아폴로 11호 때처럼 반 넘게 밝은 지구가 보이도록 카메라 쪽으로 조금 돌림 (가까이서는 실제 방향)
 const EARTH_SUN = new THREE.Vector3().copy(SUN_DIR), PHASE_MAX = 1.15, eV = new THREE.Vector3(), eQ = new THREE.Vector3();
-function planetMaterial(baked) {
-  return new THREE.ShaderMaterial({
-    uniforms: { uSun: { value: EARTH_SUN }, uSurf: { value: baked.surf.texture }, uCloud: { value: baked.cloud.texture }, uRim: { value: 1 }, uHaze: { value: 0 }, uHazeDist: { value: 60000 }, uHazeColor: { value: new THREE.Color() } },
-    vertexShader: `${LOGV}
-varying vec3 vN; varying vec3 vW;
-void main(){ vN = normalize(position); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w;
-#include <logdepthbuf_vertex>
-}`,
-    fragmentShader: `${LOGF}
-${NOISE}${SPH}
-uniform sampler2D uSurf; uniform sampler2D uCloud;
-uniform vec3 uSun; uniform float uRim; uniform float uHaze; uniform float uHazeDist; uniform vec3 uHazeColor;
-varying vec3 vN; varying vec3 vW;
-void main(){
-#include <logdepthbuf_fragment>
-  vec3 n = normalize(vN);
-  vec4 s = sampleSph(uSurf, n, 0.0);
-  vec3 alb = pow(s.rgb, vec3(2.2)); float water = s.a;
-  float dist = length(cameraPosition - vW);
+// 멀리서 본 지표의 빛 (지구와 발사장 둘레 지형이 함께 씀)
+const SHADE = `
+uniform sampler2D uCloud; uniform vec3 uSun; uniform float uRim; uniform float uHaze; uniform float uHazeDist; uniform vec3 uHazeColor;
+vec3 shadePlanet(vec3 alb, float water, vec3 n, vec3 pw){
+  float dist = length(cameraPosition - pw);
   alb *= mix(1.0, 0.82 + 0.36 * vnoise(n * 2600.0), (1.0 - water) * (1.0 - smoothstep(20000.0, 120000.0, dist)));
-  vec3 Vd = normalize(cameraPosition - vW);
+  vec3 Vd = normalize(cameraPosition - pw);
   float far = uRim * smoothstep(40000.0, 160000.0, dist);                          // 우주에서 본 바다는 짙은 남색, 땅은 옅은 공기에 조금 바램
-  alb = mix(alb, mix(mix(alb, vec3(dot(alb, vec3(0.3, 0.6, 0.1))), 0.18) * 1.15, vec3(0.006, 0.022, 0.060) + alb * 0.22, water), far);
+  alb = mix(alb, mix(mix(alb, vec3(dot(alb, vec3(0.3, 0.6, 0.1))), 0.18) * 1.15, vec3(0.004, 0.014, 0.036) + alb * 0.55, water), far);
   float ndl = dot(n, uSun);
   vec3 sunCol = vec3(1.0, 0.96, 0.90) * 3.2;
   vec3 tint = mix(vec3(1.0, 0.45, 0.25), vec3(1.0), smoothstep(0.0, 0.35, ndl));
@@ -185,6 +174,30 @@ void main(){
   float fres = pow(1.0 - max(dot(n, Vd), 0.0), 3.0);
   col = mix(col, vec3(0.22, 0.45, 1.0) * (0.04 + 1.6 * max(ndl + 0.15, 0.0)), fres * 0.62 * uRim);
   col = mix(col, uHazeColor, (1.0 - exp(-dist / uHazeDist)) * uHaze);
+  return col;
+}
+`;
+function planetMaterial(baked, earth) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uSun: { value: EARTH_SUN }, uSurf: { value: baked.surf.texture }, uCloud: { value: baked.cloud.texture }, uRim: { value: 1 }, uHaze: { value: 0 }, uHazeDist: { value: 60000 }, uHazeColor: { value: new THREE.Color() }, uCut: { value: 0 }, ...landUniforms(earth, EARTH_ROT) },
+    vertexShader: `${LOGV}
+varying vec3 vN; varying vec3 vW;
+void main(){ vN = normalize(position); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w;
+#include <logdepthbuf_vertex>
+}`,
+    fragmentShader: `${LOGF}
+${NOISE}${SPH}${LAND_GLSL}
+uniform float uCut; uniform sampler2D uSurf;${SHADE}
+varying vec3 vN; varying vec3 vW;
+void main(){
+#include <logdepthbuf_fragment>
+  vec3 n = normalize(vN);
+  vec2 P = localOf(n); float gd = length(P);
+  if (gd < uCut) discard;                                                          // 가까이서는 지형(terrain.js)이 대신 그림
+  vec3 nw = uLand > 0.5 && gd < RANGE ? warpDir(P, gd) : n;
+  vec4 s = sampleSph(uSurf, nw, 0.0); s = landTex(P, gd, nw, vec4(pow(s.rgb, vec3(2.2)), s.a));
+  vec3 alb = s.rgb; float water = s.a;
+  vec3 col = shadePlanet(alb, water, n, vW);
   gl_FragColor = vec4(col, 1.0);
   ${OUT}
 }`,
@@ -437,8 +450,8 @@ export class World {
     const T = tier;
     if (this.baked) { this.baked.surf.dispose(); this.baked.cloud.dispose(); }
     const maxTex = this.renderer.capabilities.maxTextureSize || 4096;
-    this.baked = bakePlanet(this.renderer, Math.min(T.bake, maxTex), T.oct, this.earth);
-    this.planet = new THREE.Mesh(new THREE.SphereGeometry(PLANET.R - 30, T.planet[0], T.planet[1]), planetMaterial(this.baked));
+    this.baked = bakePlanet(this.renderer, Math.min(T.key === 'medium' && !PHONE ? 4096 : T.bake, maxTex, PHONE ? 4096 : 8192), T.oct, this.earth);
+    this.planet = new THREE.Mesh(new THREE.SphereGeometry(PLANET.R - 30, T.planet[0], T.planet[1]), planetMaterial(this.baked, this.earth));
     this.root.add(this.planet);
     this.cloudShell = new THREE.Mesh(new THREE.SphereGeometry(PLANET.R + CLOUD_ALT, T.planet[0], T.planet[1]), cloudMaterial(this.baked));
     this.cloudShell.renderOrder = 2;
@@ -449,16 +462,22 @@ export class World {
 
     // 발사장 주변 지면 (반경 40 km, 가장자리는 투명하게 행성과 섞임)
     const [rings, segs] = T.cap, DMAX = 40000, R0 = PAD_TERRAIN_R - 0.5;
-    const pos = [], col = [], uv = [], idx = [], c = new THREE.Color();
+    const pos = [], col = [], uv = [], idx = [], c = new THREE.Color(), real = this.earth && this.earth.land;
     const colorAt = (e, n, out) => {
       const p = surfaceOffset(e, n), f = fbm2(e / 1400 + 50, n / 1400 + 50, 4), g = fbm2(e / 230, n / 230, 3);
       const dir = this.earth && toEarthDir(V.norm([p[0], p[1] + PLANET.R, p[2]]));
-      if (this.earth && !(Math.hypot(e, n) < 4500 && sampleImg(this.earth.waterImg, dir)[0] > 128)) {
+      if (real) { out.setRGB(0.075 + 0.07 * f + 0.03 * g, 0.12 + 0.05 * f, 0.042 + 0.02 * g); return out; }
+      if (this.earth && !(Math.hypot(e, n) < 4500 && this.waterDir(dir))) {
         const [r, gg2, b] = sampleImg(this.earth.dayImg, dir);
         out.setRGB(r / 255, gg2 / 255, b / 255, THREE.SRGBColorSpace); out.multiplyScalar(0.85 + 0.25 * f + 0.1 * g);
       } else out.setRGB(0.10 + 0.12 * f + 0.05 * g, 0.16 + 0.09 * f, 0.055 + 0.03 * g);
       return out;
     };
+    const gtex = groundTexture(); this.terrain = null;
+    if (real) {
+      this.terrain = new Terrain(this.earth, T.key, EARTH_ROT, toEarthDir);
+      this.ground = this.terrain.build(R0, colorAt, { ...landUniforms(this.earth, EARTH_ROT), uSurf: { value: this.baked.surf.texture }, ...Object.fromEntries(['uCloud', 'uSun', 'uRim', 'uHaze', 'uHazeDist', 'uHazeColor'].map(k => [k, this.planet.material.uniforms[k]])) }, gtex, T.shadows, NOISE + SPH + SHADE); this.padRoot.add(this.ground);
+    } else {
     for (let i = 0; i <= rings; i++) {
       const d = R0 + (DMAX - R0) * Math.pow(i / rings, 2.3);
       for (let j = 0; j < segs; j++) {
@@ -469,7 +488,7 @@ export class World {
         else {
           // NASA 사진 색 + 잔무늬, 바다면 투명 (발사장 1.5 km 안은 늘 땅: 들판·숲 색)
           colorAt(e, n, c);
-          if (this.earth && d > 4500 && sampleImg(this.earth.waterImg, toEarthDir(V.norm([p[0], p[1] + PLANET.R, p[2]])))[0] > 128) alpha = 0;
+          if (this.earth && d > 4500 && this.isWater(V.norm([p[0], p[1] + PLANET.R, p[2]]))) alpha = 0;
         }
         col.push(c.r, c.g, c.b, alpha);
       }
@@ -483,11 +502,11 @@ export class World {
     gg.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
     gg.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     gg.setIndex(idx); gg.computeVertexNormals();
-    const gtex = groundTexture();
     this.ground = new THREE.Mesh(gg, new THREE.MeshStandardMaterial({ vertexColors: true, map: gtex, roughness: 1, transparent: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     this.ground.receiveShadow = T.shadows;
     this.ground.renderOrder = 1;
     this.padRoot.add(this.ground);
+    }
 
     // 발사장 (나로우주센터 제2발사대 형식, launchpad.js)
     this.complex = new LaunchComplex(T, (x, z, out) => colorAt(x, z, out), gtex);
@@ -496,19 +515,23 @@ export class World {
     this.padRoot.add(this.pad);
 
     // 숲 (속도감·크기 비교용)
-    const treeGeo = new THREE.ConeGeometry(2.0, 9, 7); treeGeo.translate(0, 4.5, 0);
-    this.trees = new THREE.InstancedMesh(treeGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 }), T.trees);
-    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
-    for (let i = 0; i < T.trees; i++) {
-      const r = 90 + Math.pow(hash(i, 3, 9), 1.4) * 7000, a = hash(i, 7, 1) * Math.PI * 2, e = Math.cos(a) * r, n = Math.sin(a) * r;
-      if (Math.abs(n) < 20 && e < 0 && e > -1500) { m4.makeScale(0, 0, 0); this.trees.setMatrixAt(i, m4); continue; }   // 그냥 건너뛰면 발사대 한가운데에 나무가 남음
-      const p = surfaceOffset(e, n);
-      if (this.earth && r > 1500 && sampleImg(this.earth.waterImg, toEarthDir(V.norm([p[0], p[1] + PLANET.R, p[2]])))[0] > 128) { m4.makeScale(0, 0, 0); this.trees.setMatrixAt(i, m4); continue; }
-      q.setFromUnitVectors(UP, new THREE.Vector3(p[0], p[1] + PLANET.R, p[2]).normalize());
-      const k = 0.7 + hash(i, 5, 5) * 1.0; s.set(k, k * (0.8 + hash(i, 9, 2) * 0.6), k);
-      m4.compose(new THREE.Vector3(p[0], p[1], p[2]), q, s); this.trees.setMatrixAt(i, m4);
-      this.trees.setColorAt(i, c.setRGB(0.03 + hash(i, 1, 4) * 0.03, 0.07 + hash(i, 2, 4) * 0.05, 0.03, THREE.LinearSRGBColorSpace));
+    const treeGeo = treeGeometry(T.key === 'high' ? 1 : 0);
+    this.trees = new THREE.InstancedMesh(treeGeo, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, vertexColors: true }), T.trees);
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), yaw = new THREE.Quaternion(), s = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+    let made = 0;
+    for (let i = 0; i < T.trees * 6 && made < T.trees; i++) {
+      const r = 92 + Math.pow(hash(i, 3, 9), 1.7) * 2600, a = hash(i, 7, 1) * Math.PI * 2, e = Math.cos(a) * r, n = Math.sin(a) * r;
+      if (Math.abs(n) < 20 && e < 0 && e > -1500 && !real) continue;   // 진입로
+      const p0 = surfaceOffset(e, n), dir = V.norm([p0[0], p0[1] + PLANET.R, p0[2]]);
+      if (platDist(e, n) < 22 || fbm2(e / 90, n / 90, 3) < 0.42 || (this.earth && r > 200 && this.isWater(dir))) continue;
+      if (real && r > 300) { const [R, G, B] = real.photo(e, n); if (G < R + 2 || G < B + 6) continue; }   // 사진에서 숲인 곳에만
+      const p = surfaceOffset(e, n, this.terrain ? this.terrain.meshY(e, n) - 0.3 : 0);
+      q.setFromUnitVectors(UP, new THREE.Vector3(...dir)).multiply(yaw.setFromAxisAngle(UP, hash(i, 2, 8) * 6.28));
+      const k = 0.65 + hash(i, 5, 5) * 0.75; s.set(k, k * (0.8 + hash(i, 9, 2) * 0.55), k);
+      m4.compose(new THREE.Vector3(p[0], p[1], p[2]), q, s); this.trees.setMatrixAt(made, m4);
+      const t = hash(i, 1, 4); this.trees.setColorAt(made++, c.setRGB(0.07 + t * 0.07, 0.125 + hash(i, 2, 4) * 0.06, 0.035 + t * 0.02, THREE.LinearSRGBColorSpace));
     }
+    this.trees.count = made;
     this.trees.castShadow = T.shadows;
     this.padRoot.add(this.trees);
 
@@ -544,7 +567,10 @@ export class World {
   setWeather(w) { this.weather = w; this.buildClouds(); }
 
   // 지표 방향(단위 벡터)이 바다인지 (NASA 바다 지도)
-  isWater(dir) { return !!this.earth && sampleImg(this.earth.waterImg, toEarthDir(dir))[0] > 128; }
+  waterDir(d) { return bilinear(this.earth.waterMap, Math.atan2(d[1], d[0]) / (2 * Math.PI) + 0.5, Math.asin(Math.max(-1, Math.min(1, d[2]))) / Math.PI + 0.5) > 128; }
+  isWater(dir) { return !!this.earth && (this.terrain ? this.terrain.water(dir) > 0.5 : this.waterDir(toEarthDir(dir))); }
+  // 발사장 둘레의 땅 높이 (행성 반지름 기준 m, 먼 곳은 null)
+  floorAt(pos) { return this.terrain ? this.terrain.floorAt(pos) : null; }
 
   // 로켓 크기에 맞춰 발사탑·이렉터 조정 (h: 높이, rCore: 몸통 반지름, rMax: 최대 반지름)
   fitPad(h, rCore, rMax) { this.fitArgs = [h, rCore, rMax]; this.complex.fit(h, rCore, rMax); }
@@ -709,7 +735,8 @@ export class World {
     su.uFog.value = fogK; su.uFogC.value.copy(haze);
 
     const near = !mapMode && alt < 60000;
-    this.ground.visible = this.pad.visible = this.trees.visible = near;
+    this.ground.visible = this.pad.visible = this.trees.visible = near; this.planet.material.uniforms.uCut.value = near && this.terrain ? RANGE - 300 : 0;
+    if (near && this.terrain) { const u = this.terrain.mesh.material.userData.u; u.uSky.value.copy(haze); u.uT.value = this.time; }
     // 우주에서는 행성 구름층(셸), 가까이서는 입체 구름
     const w = this.weather || { clouds: 0.25 };
     this.cloudShell.material.uniforms.uShell.value = mapMode ? 1 : Math.max(0, Math.min(1, (camAlt - 9000) / 16000));
