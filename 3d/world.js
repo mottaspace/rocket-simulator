@@ -198,6 +198,14 @@ void main(){
   vec4 s = sampleSph(uSurf, nw, 0.0); s = landTex(P, gd, nw, vec4(pow(s.rgb, vec3(2.2)), s.a));
   vec3 alb = s.rgb; float water = s.a;
   vec3 col = shadePlanet(alb, water, n, vW);
+  float dist = length(cameraPosition - vW), sea = water * (1.0 - smoothstep(6000.0, 20000.0, dist));       // 바다 가까이에서는 물결과 하늘빛 (발사장 둘레 바다와 같은 느낌)
+  if (sea > 0.001) {
+    vec3 q = n * 400000.0; float k1 = 1.0 - smoothstep(200.0, 1600.0, dist), k2 = 1.0 - smoothstep(1500.0, 9000.0, dist);
+    vec3 w = (vec3(vnoise(q * 0.16), vnoise(q * 0.16 + 19.0), vnoise(q * 0.16 + 41.0)) - 0.5) * 0.34 * k1 + (vec3(vnoise(q * 0.035 + 7.0), vnoise(q * 0.035 + 53.0), vnoise(q * 0.035 + 87.0)) - 0.5) * 0.24 * k2;
+    vec3 nw2 = normalize(n + w), Vd = normalize(cameraPosition - vW); float day = smoothstep(-0.1, 0.35, dot(n, uSun)), fr = pow(1.0 - clamp(dot(nw2, Vd), 0.0, 1.0), 4.0);
+    vec3 c = (vec3(0.012, 0.05, 0.10) + alb * 1.5) * (0.55 + 0.6 * max(dot(nw2, uSun), 0.0)) + vec3(0.27, 0.42, 0.70) * (0.03 + 0.55 * fr) + vec3(1.0, 0.95, 0.88) * pow(max(dot(nw2, normalize(uSun + Vd)), 0.0), 180.0) * 0.8;
+    col = mix(col, mix(c * (0.03 + 0.97 * day), uHazeColor, (1.0 - exp(-dist / uHazeDist)) * uHaze), sea);
+  }
   gl_FragColor = vec4(col, 1.0);
   ${OUT}
 }`,

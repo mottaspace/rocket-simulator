@@ -358,9 +358,11 @@ export class Landing {
     if (!best) return null;
     // 내려올 곳이 바다가 되도록, 달이 조금 더 돌 때까지 몇 바퀴 기다림 (달을 떠나는 모양은 그대로이고 지구에 닿는 자리만 옮겨 감)
     const q = kepler(best.o.pos, best.o.vel, Math.max(1, timeToPeri(best.o.pos, best.o.vel, GE)), GE)[0], a0 = Math.atan2(q[1], q[0]) + SPLASH;
-    for (let n = 0; n < 130; n++) { const a = a0 + MOON.W * n * best.T; if ([-0.1, -0.05, 0, 0.05, 0.1].every(d => this.water([Math.cos(a + d), Math.sin(a + d), 0]))) { best.n = n; break; } }
+    for (let n = 0; n < 130; n++) { const a = a0 + MOON.W * n * best.T; if (this.openSea(a)) { best.n = n; break; } }
     best.n = best.n || 0; this.splashAt = a0 + MOON.W * best.n * best.T; this.splashN = best.n; return best;
   }
+  // 내려올 곳 둘레가 모두 바다인지 (앞뒤로 0.12, 옆으로 0.06 라디안까지 촘촘히)
+  openSea(a) { for (let d = -0.12; d < 0.121; d += 0.012) for (let z = -0.06; z < 0.061; z += 0.012) if (!this.water([Math.cos(a + d), Math.sin(a + d), z])) return false; return true; }
   p_tei(dt, clamp, { p, v, pro }) {
     const rk = this.rk, k = this.k; rk.throttle = 0; this.aimTo(pro, dt, 0.5);
     if (this.real < 2.5) { this.hint = '지구로 가는 길을 계산하는 중'; return 1; }
